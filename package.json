@@ -20,6 +20,7 @@
     "cloudinary": "^2.10.0",
     "clsx": "^2.1.1",
     "date-fns": "^4.4.0",
+    "https-proxy-agent": "^9.1.0",
     "ioredis": "^5.11.1",
     "jszip": "^3.10.1",
     "lucide-react": "^1.17.0",

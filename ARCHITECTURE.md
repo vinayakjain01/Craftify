@@ -768,6 +768,12 @@ SHOPIFY_CLIENT_ID=                 # also known as API key
 SHOPIFY_CLIENT_SECRET=
 SHOPIFY_SCOPES=                    # e.g. read_products,write_products
 NEXT_PUBLIC_SHOPIFY_CLIENT_ID=     # exposed to client for App Bridge init
+SHOPIFY_API_PROXY_URL=             # Vercel ONLY, e.g. http://user:pass@<droplet-ip>:3128 — see
+                                    # createShopifyClient() in shopify.ts. Required by Shopify's
+                                    # Admin API IP allowlist: Vercel has no static outbound IP, so
+                                    # Admin API calls made from it (OAuth callback, sync crons) are
+                                    # routed through a forward proxy on the droplet, which does have
+                                    # one. Leave UNSET on the worker droplet itself.
 
 # Cloudinary
 NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME=

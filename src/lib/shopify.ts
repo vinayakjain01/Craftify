@@ -29,6 +29,7 @@
  */
 
 import axios, { AxiosInstance } from 'axios'
+import { HttpsProxyAgent } from 'https-proxy-agent'
 import { measureAsync } from '@/lib/perf'
 
 const API_VERSION = '2026-04'
@@ -109,12 +110,28 @@ function gidToId(gid: string | number | null | undefined): number {
  * for apps created after the REST deprecation cutoff.
  */
 export function createShopifyClient(shopDomain: string, accessToken: string) {
+  // Shopify's Admin API IP allowlist (Partner Dashboard -> Settings -> IP
+  // allowlist) only ever sees this axios instance's egress IP. The
+  // DigitalOcean worker (catalog-worker.ts) already has a static IP, so it
+  // talks to Shopify directly. Vercel's serverless functions do NOT have a
+  // static outbound IP on this plan — the OAuth callback's getShop() call,
+  // the sync crons, and manual sync all run there — so those calls are
+  // instead routed through a small authenticated forward proxy on that same
+  // droplet. SHOPIFY_API_PROXY_URL is set in Vercel's env only; it is left
+  // unset on the worker so the worker keeps calling Shopify directly rather
+  // than proxying through itself.
+  const proxyUrl = process.env.SHOPIFY_API_PROXY_URL
   const client: AxiosInstance = axios.create({
     baseURL: `https://${shopDomain}/admin/api/${API_VERSION}`,
     headers: {
       'X-Shopify-Access-Token': accessToken,
       'Content-Type': 'application/json',
     },
+    // proxy: false stops axios's own (unreliable for HTTPS-over-HTTP-proxy)
+    // proxy handling from fighting with the explicit agent below.
+    ...(proxyUrl
+      ? { httpsAgent: new HttpsProxyAgent(proxyUrl), proxy: false }
+      : {}),
   })
 
   /**
