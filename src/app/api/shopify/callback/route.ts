@@ -33,6 +33,7 @@ import { createShopifyClient } from '@/lib/shopify'
 import { encryptToken } from '@/lib/token-encryption'
 import { seedStoreDefaults } from '@/lib/default-template'
 import { upsertStore } from '@/lib/mongodb/stores'
+import { isMongoConfigured } from '@/lib/mongodb/client'
 
 function adminClient() {
   return createSupabaseAdmin(
@@ -294,26 +295,29 @@ export async function GET(request: NextRequest) {
 
   // Phase 1 dual-write (see MONGODB_SCHEMA_DESIGN.md) — Postgres above is
   // authoritative this phase; a Mongo failure here must never affect what
-  // the merchant's browser sees.
-  try {
-    await upsertStore({
-      id: store.id,
-      userId: resolvedUserId,
-      shopDomain: store.shop_domain,
-      shopName: shopInfo.name,
-      shopEmail: shopInfo.email,
-      currency: shopInfo.currency,
-      needsReauth: false,
-      scope,
-      accessToken: encryptedAccessToken!,
-      tokenExpiresAt: expiresAt ? new Date(expiresAt) : null,
-      refreshToken: encryptedRefreshToken,
-      refreshTokenExpiresAt: refreshExpiresAt ? new Date(refreshExpiresAt) : null,
-      installedAt: new Date(installedAtIso),
-      feedToken: store.feed_token,
-    })
-  } catch (err) {
-    console.error('[callback] Mongo dual-write failed (non-fatal):', err)
+  // the merchant's browser sees. Skipped entirely (not just non-fatal)
+  // when MONGODB_URI isn't configured, matching this phase's actual rollout.
+  if (isMongoConfigured()) {
+    try {
+      await upsertStore({
+        id: store.id,
+        userId: resolvedUserId,
+        shopDomain: store.shop_domain,
+        shopName: shopInfo.name,
+        shopEmail: shopInfo.email,
+        currency: shopInfo.currency,
+        needsReauth: false,
+        scope,
+        accessToken: encryptedAccessToken!,
+        tokenExpiresAt: expiresAt ? new Date(expiresAt) : null,
+        refreshToken: encryptedRefreshToken,
+        refreshTokenExpiresAt: refreshExpiresAt ? new Date(refreshExpiresAt) : null,
+        installedAt: new Date(installedAtIso),
+        feedToken: store.feed_token,
+      })
+    } catch (err) {
+      console.error('[callback] Mongo dual-write failed (non-fatal):', err)
+    }
   }
 
   // --- Trigger first product sync (fire and forget) ---

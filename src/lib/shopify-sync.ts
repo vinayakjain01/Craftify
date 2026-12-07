@@ -23,7 +23,8 @@ import { logPerf, measureAsync } from '@/lib/perf'
 import { createShopifyClient, ShopifyProduct } from '@/lib/shopify'
 import { enqueueGeneration, findUncoveredInStockVariants } from '@/lib/generation-queue'
 import { decryptToken, encryptToken } from '@/lib/token-encryption'
-import { upsertProduct } from '@/lib/mongodb/products'
+import { upsertProducts } from '@/lib/mongodb/products'
+import { isMongoConfigured } from '@/lib/mongodb/client'
 
 type StoreRow = {
   id: string
@@ -259,20 +260,6 @@ async function syncProducts(
     }
   }
 
-  // Phase 1 dual-write (see MONGODB_SCHEMA_DESIGN.md) — Postgres above is
-  // authoritative this phase; a Mongo failure for one product must never
-  // interrupt the rest of the sync.
-  const shopifyProductsById = new Map(shopifyProducts.map(sp => [sp.id.toString(), sp]))
-  for (const [shopifyId, productId] of productIdByShopifyId) {
-    const sp = shopifyProductsById.get(shopifyId)
-    if (!sp) continue
-    try {
-      await upsertProduct(productId, store.id, sp)
-    } catch (err: any) {
-      console.error('[sync] Mongo dual-write failed for product', shopifyId, err.message)
-    }
-  }
-
   // Snapshot variant state BEFORE it is overwritten below — this is the only
   // window in which the previous prices/stock are still readable.
   const existingVariantPrints = await loadExistingVariantPrints(
@@ -302,6 +289,25 @@ async function syncProducts(
   // does not exist yet would make that association point at nothing.
   await replaceProductVariants(supabase, store.id, productIdByShopifyId, shopifyProducts)
   await replaceProductImages(supabase, productIdByShopifyId, shopifyProducts)
+
+  // Phase 1 dual-write (see MONGODB_SCHEMA_DESIGN.md) — Postgres above is
+  // authoritative this phase. Runs last, after variants/images are
+  // committed, so Mongo only ever mirrors fully-written Postgres state.
+  // Skipped entirely (not just non-fatal) when MONGODB_URI isn't
+  // configured, so a sync of a large catalog doesn't log one error per
+  // product while this phase is deliberately not wired up yet.
+  if (isMongoConfigured()) {
+    const shopifyProductsById = new Map(shopifyProducts.map(sp => [sp.id.toString(), sp]))
+    await upsertProducts(
+      store.id,
+      Array.from(productIdByShopifyId.entries())
+        .map(([shopifyId, productId]) => {
+          const sp = shopifyProductsById.get(shopifyId)
+          return sp ? { productId, sp } : null
+        })
+        .filter((item): item is { productId: string; sp: ShopifyProduct } => item !== null)
+    )
+  }
 
   if (autoEnqueueChanged && changedProductIds.length > 0) {
     try {

@@ -7,8 +7,8 @@ import type { ShopifyProduct } from '@/lib/shopify'
 
 function fakeProduct(id: number): ShopifyProduct {
   return {
-    id, title: 'P', handle: 'p', vendor: null, product_type: null, tags: '',
-    status: 'active', description: null, published_at: null,
+    id, title: 'P', handle: 'p', vendor: '', product_type: '', tags: '',
+    status: 'active', description: '', published_at: null,
     created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
     option_names: [null, null, null], variants: [], images: [],
   }

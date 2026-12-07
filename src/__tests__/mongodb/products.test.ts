@@ -1,7 +1,7 @@
 import { MongoMemoryServer } from 'mongodb-memory-server'
 import { MongoClient } from 'mongodb'
 import { setMongoClientForTests } from '@/lib/mongodb/client'
-import { computeIsSoldOut, upsertProduct, findProductsByStore } from '@/lib/mongodb/products'
+import { computeIsSoldOut, upsertProduct, upsertProducts, findProductsByStore } from '@/lib/mongodb/products'
 import type { ShopifyProduct } from '@/lib/shopify'
 
 function fakeProduct(overrides: Partial<ShopifyProduct> = {}): ShopifyProduct {
@@ -102,5 +102,41 @@ describe('products repository', () => {
     await upsertProduct('product-b', 'store-b', fakeProduct({ id: 999 }))
     const results = await findProductsByStore('store-a')
     expect(results.map(p => p._id)).toEqual(['product-a'])
+  })
+})
+
+describe('upsertProducts (batch)', () => {
+  let mongod: MongoMemoryServer
+  let client: MongoClient
+
+  beforeAll(async () => {
+    mongod = await MongoMemoryServer.create()
+    client = await new MongoClient(mongod.getUri()).connect()
+    setMongoClientForTests(client)
+  }, 30000)
+
+  afterAll(async () => {
+    await client.close()
+    await mongod.stop()
+  })
+
+  it('upserts every item in the batch', async () => {
+    await upsertProducts('store-batch', [
+      { productId: 'batch-a', sp: fakeProduct({ id: 1001 }) },
+      { productId: 'batch-b', sp: fakeProduct({ id: 1002, title: 'Second' }) },
+    ])
+    const results = await findProductsByStore('store-batch')
+    expect(results.map(p => p._id).sort()).toEqual(['batch-a', 'batch-b'])
+    expect(results.find(p => p._id === 'batch-b')?.title).toBe('Second')
+  })
+
+  it('one failing item never blocks the rest of the batch', async () => {
+    const bad: any = { productId: 'batch-bad', sp: null } // forces mapShopifyProduct to throw
+    await upsertProducts('store-batch-2', [
+      { productId: 'batch-ok', sp: fakeProduct({ id: 1003 }) },
+      bad,
+    ])
+    const results = await findProductsByStore('store-batch-2')
+    expect(results.map(p => p._id)).toEqual(['batch-ok'])
   })
 })

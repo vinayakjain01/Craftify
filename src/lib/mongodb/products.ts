@@ -146,3 +146,24 @@ export async function findProductsByStore(storeId: string): Promise<MongoProduct
   const db = await getMongoDb()
   return db.collection<MongoProductDoc>('products').find({ storeId }).toArray()
 }
+
+/**
+ * Upserts a whole sync batch concurrently rather than one `await` per
+ * product in a loop — a serial loop multiplies any single slow/failed
+ * write by the batch size, which can exhaust a sync's time budget during
+ * a Mongo outage. One item's failure is logged and never stops the rest.
+ */
+export async function upsertProducts(
+  storeId: string,
+  items: Array<{ productId: string; sp: ShopifyProduct }>
+): Promise<void> {
+  await Promise.allSettled(
+    items.map(async ({ productId, sp }) => {
+      try {
+        await upsertProduct(productId, storeId, sp)
+      } catch (err: any) {
+        console.error('[mongodb/products] upsertProducts failed for', productId, err?.message)
+      }
+    })
+  )
+}
