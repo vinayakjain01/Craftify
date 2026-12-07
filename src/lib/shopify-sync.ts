@@ -23,6 +23,7 @@ import { logPerf, measureAsync } from '@/lib/perf'
 import { createShopifyClient, ShopifyProduct } from '@/lib/shopify'
 import { enqueueGeneration, findUncoveredInStockVariants } from '@/lib/generation-queue'
 import { decryptToken, encryptToken } from '@/lib/token-encryption'
+import { upsertProduct } from '@/lib/mongodb/products'
 
 type StoreRow = {
   id: string
@@ -255,6 +256,20 @@ async function syncProducts(
 
     for (const product of data || []) {
       productIdByShopifyId.set((product as any).shopify_id, (product as any).id)
+    }
+  }
+
+  // Phase 1 dual-write (see MONGODB_SCHEMA_DESIGN.md) — Postgres above is
+  // authoritative this phase; a Mongo failure for one product must never
+  // interrupt the rest of the sync.
+  const shopifyProductsById = new Map(shopifyProducts.map(sp => [sp.id.toString(), sp]))
+  for (const [shopifyId, productId] of productIdByShopifyId) {
+    const sp = shopifyProductsById.get(shopifyId)
+    if (!sp) continue
+    try {
+      await upsertProduct(productId, store.id, sp)
+    } catch (err: any) {
+      console.error('[sync] Mongo dual-write failed for product', shopifyId, err.message)
     }
   }
 
