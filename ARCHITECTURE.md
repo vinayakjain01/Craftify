@@ -803,6 +803,16 @@ CRON_SECRET=                       # random secret; Vercel sends it in the Autho
 
 # Misc
 BACKFILL_LIMIT=                    # caps a one-off backfill script's batch size
+
+# MongoDB (dual-write migration, see MONGODB_SCHEMA_DESIGN.md)
+MONGODB_URI=                        # mongodb+srv://... — Phase 1 dual-write only. Postgres
+                                    # remains the source of truth; every write also lands in
+                                    # Mongo via src/lib/mongodb/*.ts, but nothing reads from it
+                                    # yet. Pin the `mongodb` driver to ^6.x — v7.10.0 fails every
+                                    # connection under this project's Jest setup with
+                                    # "Missing required sub-document 'driver' in the client
+                                    # metadata document" (reproduced outside Jest with identical
+                                    # code working fine — a Jest-specific driver regression).
 ```
 
 ---
