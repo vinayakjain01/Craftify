@@ -808,11 +808,20 @@ BACKFILL_LIMIT=                    # caps a one-off backfill script's batch size
 MONGODB_URI=                        # mongodb+srv://... — Phase 1 dual-write only. Postgres
                                     # remains the source of truth; every write also lands in
                                     # Mongo via src/lib/mongodb/*.ts, but nothing reads from it
-                                    # yet. Pin the `mongodb` driver to ^6.x — v7.10.0 fails every
-                                    # connection under this project's Jest setup with
+                                    # yet. Unset in Vercel/the worker skips dual-write entirely
+                                    # (isMongoConfigured() gate) — no error spam, no behavior
+                                    # change. Pin the `mongodb` driver to ^6.x — v7.10.0 fails
+                                    # every connection under this project's Jest setup with
                                     # "Missing required sub-document 'driver' in the client
                                     # metadata document" (reproduced outside Jest with identical
                                     # code working fine — a Jest-specific driver regression).
+                                    #
+                                    # DO NOT set this in Vercel or the worker's production env
+                                    # yet: shop/redact and app/uninstalled webhooks do not mirror
+                                    # into Mongo (Phase 1 only wired the OAuth callback and the
+                                    # sync pipeline). Setting it live today means a redacted
+                                    # shop's data and tokens persist in Mongo indefinitely — a
+                                    # GDPR gap. Needs a follow-on plan before this goes live.
 ```
 
 ---
