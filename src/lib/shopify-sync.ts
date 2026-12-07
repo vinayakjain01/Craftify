@@ -23,6 +23,8 @@ import { logPerf, measureAsync } from '@/lib/perf'
 import { createShopifyClient, ShopifyProduct } from '@/lib/shopify'
 import { enqueueGeneration, findUncoveredInStockVariants } from '@/lib/generation-queue'
 import { decryptToken, encryptToken } from '@/lib/token-encryption'
+import { upsertProducts } from '@/lib/mongodb/products'
+import { isMongoConfigured } from '@/lib/mongodb/client'
 
 type StoreRow = {
   id: string
@@ -287,6 +289,25 @@ async function syncProducts(
   // does not exist yet would make that association point at nothing.
   await replaceProductVariants(supabase, store.id, productIdByShopifyId, shopifyProducts)
   await replaceProductImages(supabase, productIdByShopifyId, shopifyProducts)
+
+  // Phase 1 dual-write (see MONGODB_SCHEMA_DESIGN.md) — Postgres above is
+  // authoritative this phase. Runs last, after variants/images are
+  // committed, so Mongo only ever mirrors fully-written Postgres state.
+  // Skipped entirely (not just non-fatal) when MONGODB_URI isn't
+  // configured, so a sync of a large catalog doesn't log one error per
+  // product while this phase is deliberately not wired up yet.
+  if (isMongoConfigured()) {
+    const shopifyProductsById = new Map(shopifyProducts.map(sp => [sp.id.toString(), sp]))
+    await upsertProducts(
+      store.id,
+      Array.from(productIdByShopifyId.entries())
+        .map(([shopifyId, productId]) => {
+          const sp = shopifyProductsById.get(shopifyId)
+          return sp ? { productId, sp } : null
+        })
+        .filter((item): item is { productId: string; sp: ShopifyProduct } => item !== null)
+    )
+  }
 
   if (autoEnqueueChanged && changedProductIds.length > 0) {
     try {
