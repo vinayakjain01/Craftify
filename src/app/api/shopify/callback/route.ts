@@ -32,6 +32,7 @@ import { SHOPIFY_HOST_COOKIE } from '@/lib/shopify-host'
 import { createShopifyClient } from '@/lib/shopify'
 import { encryptToken } from '@/lib/token-encryption'
 import { seedStoreDefaults } from '@/lib/default-template'
+import { upsertStore } from '@/lib/mongodb/stores'
 
 function adminClient() {
   return createSupabaseAdmin(
@@ -251,18 +252,25 @@ export async function GET(request: NextRequest) {
   }
 
   // --- Save store in Supabase ---
+  // Encrypted at rest — accessToken/refreshToken above (used for the
+  // getShop() call) stay the plaintext values Shopify just returned; only
+  // what's written to the database is encrypted. Computed once so the
+  // Mongo dual-write below reuses the same ciphertext instead of
+  // re-encrypting (which would produce a different, equally valid value
+  // under AES-GCM's random IV, but needlessly).
+  const encryptedAccessToken = encryptToken(accessToken)
+  const encryptedRefreshToken = encryptToken(refreshToken)
+  const installedAtIso = new Date().toISOString()
+
   const { data: store, error: storeError } = await supabase
     .from('stores')
     .upsert(
       {
         user_id: resolvedUserId,
         shop_domain: shop,
-        // Encrypted at rest — accessToken/refreshToken above (used for the
-        // getShop() call) stay the plaintext values Shopify just returned;
-        // only what's written to the database is encrypted.
-        access_token: encryptToken(accessToken),
+        access_token: encryptedAccessToken,
         token_expires_at: expiresAt,
-        refresh_token: encryptToken(refreshToken),
+        refresh_token: encryptedRefreshToken,
         refresh_token_expires_at: refreshExpiresAt,
         needs_reauth: false,
         scope,
@@ -270,7 +278,7 @@ export async function GET(request: NextRequest) {
         shop_email: shopInfo.email,
         currency: shopInfo.currency,
         is_active: true,
-        installed_at: new Date().toISOString(),
+        installed_at: installedAtIso,
       },
       { onConflict: 'shop_domain' }
     )
@@ -282,6 +290,30 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(
       new URL('/dashboard/settings?error=store_save_failed', request.url)
     )
+  }
+
+  // Phase 1 dual-write (see MONGODB_SCHEMA_DESIGN.md) — Postgres above is
+  // authoritative this phase; a Mongo failure here must never affect what
+  // the merchant's browser sees.
+  try {
+    await upsertStore({
+      id: store.id,
+      userId: resolvedUserId,
+      shopDomain: store.shop_domain,
+      shopName: shopInfo.name,
+      shopEmail: shopInfo.email,
+      currency: shopInfo.currency,
+      needsReauth: false,
+      scope,
+      accessToken: encryptedAccessToken!,
+      tokenExpiresAt: expiresAt ? new Date(expiresAt) : null,
+      refreshToken: encryptedRefreshToken,
+      refreshTokenExpiresAt: refreshExpiresAt ? new Date(refreshExpiresAt) : null,
+      installedAt: new Date(installedAtIso),
+      feedToken: store.feed_token,
+    })
+  } catch (err) {
+    console.error('[callback] Mongo dual-write failed (non-fatal):', err)
   }
 
   // --- Trigger first product sync (fire and forget) ---
