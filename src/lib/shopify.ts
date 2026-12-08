@@ -104,6 +104,46 @@ function gidToId(gid: string | number | null | undefined): number {
 }
 
 /**
+ * Prefer the legacy `images` connection; fall back to `media` when it's
+ * empty. Some products — observed on draft/unpublished catalogs — have real
+ * photos that were only ever attached as media, so `images` comes back
+ * empty for them even though the product isn't actually photo-less.
+ * Shopify keeps the same underlying numeric id across both representations
+ * of the same image, so variant_ids (keyed by that id) still line up either
+ * way.
+ */
+function buildImageList(node: any, variantIdsByImage: Map<number, string[]>): ShopifyImage[] {
+  const fromImages = (node.images?.nodes ?? []).map((img: any, idx: number) => {
+    const imageId = gidToId(img.id)
+    return {
+      id: imageId,
+      src: img.url,
+      alt: img.altText ?? null,
+      position: idx + 1,
+      width: img.width ?? null,
+      height: img.height ?? null,
+      variant_ids: variantIdsByImage.get(imageId) ?? [],
+    }
+  })
+  if (fromImages.length > 0) return fromImages
+
+  return (node.media?.nodes ?? [])
+    .filter((m: any) => m?.image?.url)
+    .map((m: any, idx: number) => {
+      const imageId = gidToId(m.id)
+      return {
+        id: imageId,
+        src: m.image.url,
+        alt: m.alt ?? null,
+        position: idx + 1,
+        width: m.image.width ?? null,
+        height: m.image.height ?? null,
+        variant_ids: variantIdsByImage.get(imageId) ?? [],
+      }
+    })
+}
+
+/**
  * Build a GraphQL Admin API client bound to one shop and access token.
  * Returns { getShop, getProducts, getProductCount } — all product/shop reads
  * go through GraphQL since Shopify has turned off the REST product endpoints
@@ -246,6 +286,20 @@ export function createShopifyClient(shopDomain: string, accessToken: string) {
             images(first: 250) {
               nodes { id url altText width height }
             }
+            # Legacy images is Shopify's older image system — some products
+            # (observed on draft/unpublished catalogs) return an empty images
+            # connection despite having real photos, because those photos were
+            # only ever attached as media. media is the current, forward path;
+            # see the fallback in the mapping below.
+            media(first: 250) {
+              nodes {
+                ... on MediaImage {
+                  id
+                  alt
+                  image { url width height }
+                }
+              }
+            }
             variants(first: ${VARIANT_PAGE_SIZE}) {
               pageInfo { hasNextPage }
               nodes {
@@ -352,18 +406,7 @@ export function createShopifyClient(shopDomain: string, accessToken: string) {
           updated_at: node.updatedAt,
           option_names: [0, 1, 2].map(i => (node.options?.[i]?.name as string | undefined) ?? null),
           variants,
-          images: (node.images?.nodes ?? []).map((img: any, idx: number) => {
-            const imageId = gidToId(img.id)
-            return {
-              id: imageId,
-              src: img.url,
-              alt: img.altText ?? null,
-              position: idx + 1,
-              width: img.width ?? null,
-              height: img.height ?? null,
-              variant_ids: variantIdsByImage.get(imageId) ?? [],
-            }
-          }),
+          images: buildImageList(node, variantIdsByImage),
         })
       }
 
