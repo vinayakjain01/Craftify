@@ -8,6 +8,7 @@
  *   - mapWithConcurrency — runs an async mapper over a list with a bounded
  *     number of in-flight calls.
  *   - chunkArray — splits an array into fixed-size sub-arrays.
+ *   - withRetry — retries a call a few times on transient network failures.
  */
 
 /**
@@ -43,4 +44,31 @@ export function chunkArray<T>(items: T[], size: number): T[][] {
     chunks.push(items.slice(i, i + size))
   }
   return chunks
+}
+
+// Thrown connection-level failures, not application errors a service returns
+// as a normal `{ error }` result — retrying those would just fail the same way.
+const TRANSIENT_ERROR_PATTERN = /fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up/i
+
+/**
+ * Retry `fn` on a transient network failure, with exponential backoff.
+ *
+ * A large catalog sync makes dozens to hundreds of sequential network round
+ * trips (Shopify pagination plus chunked Supabase reads/writes); on a small
+ * droplet, one flaky connection anywhere in that chain used to abort the
+ * entire multi-minute run with no way to resume mid-sync.
+ */
+export async function withRetry<T>(
+  fn: () => Promise<T>,
+  { retries = 3, baseDelayMs = 500 }: { retries?: number; baseDelayMs?: number } = {}
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn()
+    } catch (err: any) {
+      const msg = String(err?.message || err)
+      if (attempt >= retries || !TRANSIENT_ERROR_PATTERN.test(msg)) throw err
+      await new Promise(resolve => setTimeout(resolve, baseDelayMs * 2 ** attempt))
+    }
+  }
 }

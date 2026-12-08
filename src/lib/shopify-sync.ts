@@ -18,7 +18,7 @@
 
 import { SupabaseClient } from '@supabase/supabase-js'
 import { randomUUID } from 'crypto'
-import { chunkArray } from '@/lib/concurrency'
+import { chunkArray, withRetry } from '@/lib/concurrency'
 import { logPerf, measureAsync } from '@/lib/perf'
 import { createShopifyClient, ShopifyProduct } from '@/lib/shopify'
 import { enqueueGeneration, findUncoveredInStockVariants } from '@/lib/generation-queue'
@@ -302,13 +302,13 @@ async function syncProducts(
 ) {
   const accessToken = await ensureFreshToken(store, supabase)
   const shopify = createShopifyClient(store.shop_domain, accessToken)
-  const shopifyProducts = await measureAsync(
+  const shopifyProducts = await withRetry(() => measureAsync(
     'shopify.products.fetch_all',
     () => shopify.getProducts({
       updatedAtMin: incremental ? store.last_synced_at || undefined : undefined,
     }),
     { storeId: store.id, incremental }
-  )
+  ))
 
   console.log('Products fetched:', shopifyProducts.length, 'Store:', store.shop_domain)
   if (shopifyProducts.length === 0) return 0
@@ -324,14 +324,14 @@ async function syncProducts(
   const changedProductIds: string[] = []
 
   for (const batch of chunkArray(productRows, PRODUCT_BATCH_SIZE)) {
-    const { data, error } = await measureAsync(
+    const { data, error } = await withRetry(() => measureAsync(
       'supabase.products.batch_upsert',
       () => supabase
         .from('products')
         .upsert(batch, { onConflict: 'store_id,shopify_id' })
         .select('id, shopify_id'),
       { rows: batch.length, storeId: store.id }
-    )
+    ))
     if (error) throw new Error(error.message)
 
     for (const product of data || []) {
@@ -484,7 +484,7 @@ async function loadExistingProducts(
   const existingByShopifyId = new Map<string, ExistingProduct>()
 
   for (const ids of chunkArray(shopifyIds, 1000)) {
-    const { data, error } = await measureAsync(
+    const { data, error } = await withRetry(() => measureAsync(
       'supabase.products.existing_lookup',
       () => supabase
         .from('products')
@@ -492,7 +492,7 @@ async function loadExistingProducts(
         .eq('store_id', storeId)
         .in('shopify_id', ids),
       { rows: ids.length, storeId }
-    )
+    ))
     if (error) throw new Error(error.message)
     for (const row of data || []) {
       existingByShopifyId.set((row as ExistingProduct).shopify_id, row as ExistingProduct)
@@ -597,13 +597,13 @@ async function replaceProductVariants(
   }
 
   for (const batch of chunkArray(variantRows, PRODUCT_BATCH_SIZE)) {
-    const { error } = await measureAsync(
+    const { error } = await withRetry(() => measureAsync(
       'supabase.product_variants.batch_upsert',
       () => supabase
         .from('product_variants')
         .upsert(batch, { onConflict: 'store_id,shopify_variant_id' }),
       { rows: batch.length, storeId }
-    )
+    ))
     if (error) throw new Error(error.message)
   }
 
@@ -627,7 +627,7 @@ async function replaceProductVariants(
     // unpaginated read here would silently see only part of "existing" and
     // under-reconcile — some genuinely stale variants just never get deleted.
     for (let from = 0; ; from += 1000) {
-      const { data: existing, error } = await measureAsync(
+      const { data: existing, error } = await withRetry(() => measureAsync(
         'supabase.product_variants.reconcile_lookup',
         () => supabase
           .from('product_variants')
@@ -636,7 +636,7 @@ async function replaceProductVariants(
           .order('id', { ascending: true })
           .range(from, from + 1000 - 1),
         { rows: chunk.length, storeId }
-      )
+      ))
       if (error) throw new Error(error.message)
 
       for (const row of existing ?? []) {
@@ -651,7 +651,7 @@ async function replaceProductVariants(
   }
 
   for (const chunk of chunkArray(staleIds, 200)) {
-    const { error } = await supabase.from('product_variants').delete().in('id', chunk)
+    const { error } = await withRetry(async () => supabase.from('product_variants').delete().in('id', chunk))
     if (error) throw new Error(error.message)
   }
 
@@ -699,7 +699,7 @@ async function loadExistingVariantPrints(
     // "changed" below — not incorrect, but it re-enqueues generation for
     // products that may not have actually changed.
     for (let from = 0; ; from += 1000) {
-      const { data, error } = await measureAsync(
+      const { data, error } = await withRetry(() => measureAsync(
         'supabase.product_variants.existing_lookup',
         () => supabase
           .from('product_variants')
@@ -709,7 +709,7 @@ async function loadExistingVariantPrints(
           .order('id', { ascending: true })
           .range(from, from + 1000 - 1),
         { rows: ids.length }
-      )
+      ))
       // A missing table (migration 002 not applied yet) must not break syncing —
       // change detection just falls back to the product-level comparison.
       if (error) {
@@ -791,20 +791,20 @@ async function replaceProductImages(
   }
 
   for (const productIds of chunkArray(productIdsWithImages, IMAGE_BATCH_SIZE)) {
-    const { error } = await measureAsync(
+    const { error } = await withRetry(() => measureAsync(
       'supabase.product_images.batch_delete',
       () => supabase.from('product_images').delete().in('product_id', productIds),
       { rows: productIds.length }
-    )
+    ))
     if (error) throw new Error(error.message)
   }
 
   for (const batch of chunkArray(imageRows, 1000)) {
-    const { error } = await measureAsync(
+    const { error } = await withRetry(() => measureAsync(
       'supabase.product_images.batch_insert',
       () => supabase.from('product_images').insert(batch),
       { rows: batch.length }
-    )
+    ))
     if (error) throw new Error(error.message)
   }
 }
