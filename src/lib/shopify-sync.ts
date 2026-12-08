@@ -324,10 +324,14 @@ async function syncProducts(
   // total is known as soon as the Shopify fetch completes, well before the
   // slower write phase below.
   if (syncLogId) {
-    await supabase
+    const { error } = await supabase
       .from('sync_logs')
       .update({ total_products: shopifyProducts.length, products_synced: 0 })
       .eq('id', syncLogId)
+    // Non-fatal — progress reporting must never break the sync itself — but
+    // silent is how the "total_products" column missing in prod would have
+    // gone unnoticed indefinitely.
+    if (error) console.warn('[sync] progress update (total_products) failed:', error.message)
   }
 
   const existingByShopifyId = await loadExistingProducts(
@@ -356,10 +360,11 @@ async function syncProducts(
     }
 
     if (syncLogId) {
-      await supabase
+      const { error: progressError } = await supabase
         .from('sync_logs')
         .update({ products_synced: productIdByShopifyId.size })
         .eq('id', syncLogId)
+      if (progressError) console.warn('[sync] progress update (products_synced) failed:', progressError.message)
     }
   }
 
