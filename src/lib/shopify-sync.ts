@@ -148,6 +148,10 @@ export async function syncStoreProducts({
     .single()
 
   if (storeError || !store) throw new Error('Store not found')
+  // Single authoritative guard: a disconnected store (user-initiated or via
+  // app/uninstalled) must never be synced again, whether the caller is the
+  // cron job, the manual route, the worker queue, or the OAuth callback.
+  if (!store.is_active) throw new Error('Store is disconnected')
 
   const { data: syncLog } = await supabase
     .from('sync_logs')

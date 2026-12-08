@@ -23,6 +23,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyShopifyWebhook } from '@/lib/shopify-webhook'
 import { createClient as createSupabaseAdmin } from '@supabase/supabase-js'
+import { disconnectStore } from '@/lib/store-lifecycle'
 
 export const runtime = 'nodejs'
 
@@ -55,30 +56,10 @@ export async function POST(request: NextRequest) {
       .maybeSingle()
 
     if (store) {
-      // Freeze the store: /api/cron/sync only selects is_active=true stores,
-      // so this alone stops future syncs. Deleting pending jobs below is
-      // what actually stops generation — the worker doesn't gate on
-      // is_active. The token is revoked on Shopify's side the moment the
-      // merchant uninstalls anyway — nulling it here just makes sure this
-      // app never tries to use a token it knows is dead.
-      await admin
-        .from('stores')
-        .update({
-          is_active: false,
-          needs_reauth: true,
-          access_token: null,
-          refresh_token: null,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', store.id)
-
-      // Cancel work that hasn't started yet — no point generating creatives
-      // for a store that no longer has the app installed.
-      await admin
-        .from('generation_jobs')
-        .delete()
-        .eq('store_id', store.id)
-        .eq('status', 'pending')
+      // The token is revoked on Shopify's side the moment the merchant
+      // uninstalls anyway — disconnectStore() nulling it here just makes
+      // sure this app never tries to use a token it knows is dead.
+      await disconnectStore(store.id, admin)
     }
   }
 

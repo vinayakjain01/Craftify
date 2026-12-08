@@ -91,6 +91,28 @@ export function StoreCard({ store }: StoreCardProps) {
     }
   }
 
+  const [disconnecting, setDisconnecting] = useState(false)
+  const [isActive, setIsActive] = useState(store.is_active)
+
+  async function handleDisconnect() {
+    if (
+      !confirm(
+        'Disconnect this store? Craftify will stop syncing products and generating creatives. Your catalog and templates are kept, and reconnecting restores everything.'
+      )
+    )
+      return
+
+    setDisconnecting(true)
+    try {
+      await shopifyFetch(`/api/stores/${store.id}/disconnect`, { method: 'POST' })
+    } finally {
+      setDisconnecting(false)
+      setIsActive(false)
+      setNeedsReauth(true)
+      router.refresh()
+    }
+  }
+
   async function handleSync() {
     setSyncing(true)
     setSyncResult(null)
@@ -141,8 +163,8 @@ export function StoreCard({ store }: StoreCardProps) {
             <div>
               <div className="flex items-center gap-2">
                 <p className="font-medium text-sm">{store.shop_name || store.shop_domain}</p>
-                <Badge variant={store.is_active ? 'default' : 'secondary'}>
-                  {store.is_active ? 'Active' : 'Inactive'}
+                <Badge variant={isActive ? 'default' : 'secondary'}>
+                  {isActive ? 'Active' : 'Inactive'}
                 </Badge>
               </div>
               <p className="text-xs text-muted-foreground">{store.shop_domain}</p>
@@ -157,10 +179,21 @@ export function StoreCard({ store }: StoreCardProps) {
           </div>
           <div className="flex items-center gap-2">
             {!needsReauth && (
-              <Button variant="outline" size="sm" onClick={handleSync} disabled={syncing}>
-                <RefreshCw className={`h-3.5 w-3.5 mr-1.5 ${syncing ? 'animate-spin' : ''}`} />
-                {syncing ? 'Syncing…' : 'Sync now'}
-              </Button>
+              <>
+                <Button variant="outline" size="sm" onClick={handleSync} disabled={syncing}>
+                  <RefreshCw className={`h-3.5 w-3.5 mr-1.5 ${syncing ? 'animate-spin' : ''}`} />
+                  {syncing ? 'Syncing…' : 'Sync now'}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-muted-foreground hover:text-red-600"
+                  onClick={handleDisconnect}
+                  disabled={disconnecting}
+                >
+                  {disconnecting ? 'Disconnecting…' : 'Disconnect'}
+                </Button>
+              </>
             )}
             <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setShowFeed(!showFeed)}>
               {showFeed ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
@@ -168,16 +201,21 @@ export function StoreCard({ store }: StoreCardProps) {
           </div>
         </div>
 
-        {/* Token expired / needs reconnect banner */}
+        {/* Token expired / disconnected / needs reconnect banner — needs_reauth
+            covers both a genuinely stale token and a deliberate disconnect
+            (disconnectStore() sets both flags together), so the copy here
+            branches on isActive to stay accurate for either case. */}
         {needsReauth && (
           <div className="mt-3 flex items-start gap-3 p-3 rounded-md bg-amber-50 border border-amber-200">
             <AlertTriangle className="h-4 w-4 text-amber-600 flex-shrink-0 mt-0.5" />
             <div className="flex-1 min-w-0">
-              <p className="text-xs font-medium text-amber-800">Shopify access token expired</p>
+              <p className="text-xs font-medium text-amber-800">
+                {isActive ? 'Shopify access token expired' : 'Store disconnected'}
+              </p>
               <p className="text-xs text-amber-700 mt-0.5">
-                Shopify only accepts expiring tokens now, and those are issued when the
-                app is opened inside your Shopify admin. Reconnect opens it there and
-                refreshes the token automatically.
+                {isActive
+                  ? 'Shopify only accepts expiring tokens now, and those are issued when the app is opened inside your Shopify admin. Reconnect opens it there and refreshes the token automatically.'
+                  : 'Syncing and creative generation are paused. Your catalog and templates are kept. Reconnect opens the app inside your Shopify admin and resumes everything.'}
               </p>
             </div>
             <Button size="sm" variant="outline" className="border-amber-400 text-amber-800 hover:bg-amber-100 flex-shrink-0" asChild>
