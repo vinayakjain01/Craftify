@@ -26,6 +26,7 @@ export function StoreCard({ store }: StoreCardProps) {
   const [syncing, setSyncing] = useState(false)
   const [syncResult, setSyncResult] = useState<string | null>(null)
   const [syncError, setSyncError] = useState<string | null>(null)
+  const [syncProgress, setSyncProgress] = useState<{ synced: number; total: number } | null>(null)
   const [needsReauth, setNeedsReauth] = useState(store.needs_reauth ?? false)
   const [showFeed, setShowFeed] = useState(false)
   const [copied, setCopied] = useState<string | null>(null)
@@ -122,7 +123,7 @@ export function StoreCard({ store }: StoreCardProps) {
    */
   async function pollSyncStatus() {
     const POLL_MS = 3000
-    const MAX_POLLS = 100 // ~5 minutes — a safety cap, not an expected duration
+    const MAX_POLLS = 400 // ~20 minutes — a large catalog can genuinely take this long
 
     for (let i = 0; i < MAX_POLLS; i++) {
       await new Promise(resolve => setTimeout(resolve, POLL_MS))
@@ -130,6 +131,13 @@ export function StoreCard({ store }: StoreCardProps) {
       try {
         const res = await shopifyFetch(`/api/shopify/sync/status?storeId=${store.id}`)
         const data = await res.json()
+
+        if (data.lastRun?.total_products) {
+          setSyncProgress({
+            synced: data.lastRun.products_synced ?? 0,
+            total: data.lastRun.total_products,
+          })
+        }
 
         if (data.status !== 'running') {
           if (data.lastRun?.status === 'completed') {
@@ -139,6 +147,7 @@ export function StoreCard({ store }: StoreCardProps) {
           }
           setNeedsReauth(data.needsReauth ?? false)
           setSyncing(false)
+          setSyncProgress(null)
           router.refresh()
           return
         }
@@ -148,6 +157,7 @@ export function StoreCard({ store }: StoreCardProps) {
     }
 
     setSyncing(false)
+    setSyncProgress(null)
     setSyncError('Sync is taking longer than expected — check back shortly.')
     router.refresh()
   }
@@ -156,6 +166,7 @@ export function StoreCard({ store }: StoreCardProps) {
     setSyncing(true)
     setSyncResult(null)
     setSyncError(null)
+    setSyncProgress(null)
 
     try {
       const res = await shopifyFetch(`/api/stores/${store.id}/sync`, { method: 'POST' })
@@ -197,6 +208,11 @@ export function StoreCard({ store }: StoreCardProps) {
               {store.last_synced_at && !needsReauth && (
                 <p className="text-xs text-muted-foreground">
                   Last synced {formatDistanceToNow(new Date(store.last_synced_at), { addSuffix: true })}
+                </p>
+              )}
+              {syncing && syncProgress && (
+                <p className="text-xs text-muted-foreground mt-1">
+                  Syncing {syncProgress.synced} / {syncProgress.total} products…
                 </p>
               )}
               {syncResult && <p className="text-xs text-green-600 mt-1">{syncResult}</p>}

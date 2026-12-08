@@ -239,6 +239,7 @@ export async function syncStoreProducts({
       supabase,
       autoEnqueueChanged,
       incremental,
+      syncLogId: syncLog?.id,
     })
 
     await supabase
@@ -298,10 +299,12 @@ async function syncProducts(
     supabase,
     autoEnqueueChanged,
     incremental,
+    syncLogId,
   }: {
     supabase: SupabaseClient
     autoEnqueueChanged: boolean
     incremental: boolean
+    syncLogId?: string
   }
 ) {
   const accessToken = await ensureFreshToken(store, supabase)
@@ -316,6 +319,16 @@ async function syncProducts(
 
   console.log('Products fetched:', shopifyProducts.length, 'Store:', store.shop_domain)
   if (shopifyProducts.length === 0) return 0
+
+  // Lets the UI show "X / Y products synced" instead of an opaque spinner —
+  // total is known as soon as the Shopify fetch completes, well before the
+  // slower write phase below.
+  if (syncLogId) {
+    await supabase
+      .from('sync_logs')
+      .update({ total_products: shopifyProducts.length, products_synced: 0 })
+      .eq('id', syncLogId)
+  }
 
   const existingByShopifyId = await loadExistingProducts(
     supabase,
@@ -340,6 +353,13 @@ async function syncProducts(
 
     for (const product of data || []) {
       productIdByShopifyId.set((product as any).shopify_id, (product as any).id)
+    }
+
+    if (syncLogId) {
+      await supabase
+        .from('sync_logs')
+        .update({ products_synced: productIdByShopifyId.size })
+        .eq('id', syncLogId)
     }
   }
 

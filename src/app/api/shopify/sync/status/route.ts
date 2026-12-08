@@ -37,7 +37,7 @@ export async function GET(request: NextRequest) {
   const [{ data: log }, products, variants, images] = await Promise.all([
     supabase
       .from('sync_logs')
-      .select('status, sync_type, products_synced, error_message, started_at, completed_at')
+      .select('status, sync_type, products_synced, total_products, error_message, started_at, completed_at')
       .eq('store_id', storeId)
       .order('started_at', { ascending: false })
       .limit(1)
