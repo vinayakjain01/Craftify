@@ -96,22 +96,34 @@ export function StoreCard({ store }: StoreCardProps) {
     setSyncResult(null)
     setSyncError(null)
 
-    const res = await shopifyFetch(`/api/stores/${store.id}/sync`, { method: 'POST' })
-    const data = await res.json()
+    try {
+      const res = await shopifyFetch(`/api/stores/${store.id}/sync`, { method: 'POST' })
+      const data = await res.json()
 
-    if (res.ok) {
-      setSyncResult(`Synced ${data.productsSync} products`)
-      setNeedsReauth(false)
-      router.refresh()
-    } else {
-      if (data.needs_reauth) {
+      if (res.ok) {
+        setSyncResult(`Synced ${data.productsSync} products`)
+        setNeedsReauth(false)
+      } else if (data.needs_reauth) {
         setNeedsReauth(true)
         setSyncError('Your Shopify access token has expired and needs to be refreshed.')
       } else {
         setSyncError(data.error || 'Sync failed')
       }
+    } catch (err) {
+      // A dropped connection (e.g. a large catalog's sync outliving the
+      // request, or any transient network error) doesn't mean the sync
+      // itself failed — the backend can finish writing every product even
+      // though this response never arrived. Without this catch, the throw
+      // would skip past setSyncing(false) entirely and leave the button
+      // stuck on "Syncing…" forever despite the sync having completed.
+      setSyncError('Lost connection while syncing — check "Last synced" below for the real result.')
+    } finally {
+      setSyncing(false)
+      // Unconditional: refreshes "Last synced" whether this request
+      // succeeded, returned an error, or never came back at all, so the
+      // timestamp is always the source of truth, not this button's state.
+      router.refresh()
     }
-    setSyncing(false)
   }
 
   function copyToClipboard(text: string, key: string) {
