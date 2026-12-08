@@ -5,7 +5,7 @@ import {
   getAdminClient, processGenerationJob, processBatch, createJobContext,
 } from '@/lib/generation-queue'
 import type { JobContext } from '@/lib/generation-queue'
-import { syncStoreProducts } from '@/lib/shopify-sync'
+import { syncStoreProducts, claimPendingSyncs } from '@/lib/shopify-sync'
 import { logPerf } from '@/lib/perf'
 
 const connection = getRedisConnection()
@@ -128,25 +128,6 @@ const workers = [
     },
     { connection: connection as unknown as ConnectionOptions, concurrency: generationConcurrency }
   ),
-
-  new Worker(
-    QUEUE_NAMES.productSync,
-    async job => {
-      const started = Date.now()
-      const storeId = String(job.data.storeId || '')
-      if (!storeId) throw new Error('storeId is required')
-      const synced = await syncStoreProducts({
-        storeId,
-        syncType: 'cron',
-        incremental: Boolean(job.data.incremental ?? true),
-        autoEnqueueChanged: Boolean(job.data.autoEnqueueChanged ?? true),
-        supabase: admin,
-      })
-      logPerf('worker.product_sync.job', Date.now() - started, { storeId, synced })
-      return { synced }
-    },
-    { connection: connection as unknown as ConnectionOptions, concurrency: syncConcurrency }
-  ),
 ]
 
 for (const worker of workers) {
@@ -184,6 +165,52 @@ async function dbPollTick() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Sync poll loop — polls sync_logs every DB_POLL_INTERVAL_MS for 'pending'
+// rows (queued by requestSync() from the manual Sync Now route and the cron
+// route) and runs each one's full syncStoreProducts() here, with no
+// Vercel-function time limit. This is what replaced running the sync inline
+// in those routes, which silently truncated large catalogs when Vercel killed
+// the request mid-way.
+// ─────────────────────────────────────────────────────────────────────────────
+let syncPollRunning = false
+
+async function syncPollTick() {
+  if (!dbPollActive || syncPollRunning) return
+  syncPollRunning = true
+  try {
+    const claimed = await claimPendingSyncs(admin, syncConcurrency)
+    if (claimed.length > 0) {
+      console.log(`[worker:sync-poll] claimed ${claimed.length} pending sync(s)`)
+    }
+    await Promise.allSettled(
+      claimed.map(async row => {
+        const started = Date.now()
+        try {
+          const synced = await syncStoreProducts({
+            storeId: row.store_id,
+            syncType: row.sync_type,
+            autoEnqueueChanged: true,
+            incremental: false,
+            supabase: admin,
+            syncLogId: row.id,
+          })
+          const elapsed = Date.now() - started
+          console.log(`[worker:sync-poll] store=${row.store_id} synced=${synced} ms=${elapsed}`)
+          logPerf('worker.product_sync.job', elapsed, { storeId: row.store_id, synced })
+        } catch (err: any) {
+          console.error(`[worker:sync-poll] store=${row.store_id} failed:`, err.message)
+        }
+      })
+    )
+  } catch (err: any) {
+    console.error('[worker:sync-poll] Error:', err.message)
+  } finally {
+    syncPollRunning = false
+    if (dbPollActive) setTimeout(syncPollTick, DB_POLL_INTERVAL_MS)
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Shutdown
 // ─────────────────────────────────────────────────────────────────────────────
 async function shutdown() {
@@ -212,4 +239,5 @@ console.log('[worker] catalog workers starting…', {
 resetStuckJobs().then(() => {
   console.log(`[worker:db-poll] Starting DB poll loop every ${DB_POLL_INTERVAL_MS}ms`)
   dbPollTick()
+  syncPollTick()
 })

@@ -113,6 +113,45 @@ export function StoreCard({ store }: StoreCardProps) {
     }
   }
 
+  /**
+   * The sync itself now runs in the background worker (no Vercel request-time
+   * limit), so the POST below only queues it. This polls /api/shopify/sync/status
+   * until the queued run actually finishes, instead of treating "the request
+   * came back" as "the sync is done" — which used to be wrong for any catalog
+   * big enough to outlive Vercel's function timeout.
+   */
+  async function pollSyncStatus() {
+    const POLL_MS = 3000
+    const MAX_POLLS = 100 // ~5 minutes — a safety cap, not an expected duration
+
+    for (let i = 0; i < MAX_POLLS; i++) {
+      await new Promise(resolve => setTimeout(resolve, POLL_MS))
+
+      try {
+        const res = await shopifyFetch(`/api/shopify/sync/status?storeId=${store.id}`)
+        const data = await res.json()
+
+        if (data.status !== 'running') {
+          if (data.lastRun?.status === 'completed') {
+            setSyncResult(`Synced ${data.lastRun.products_synced ?? 0} products`)
+          } else if (data.lastRun?.status === 'failed') {
+            setSyncError(data.lastRun.error_message || 'Sync failed')
+          }
+          setNeedsReauth(data.needsReauth ?? false)
+          setSyncing(false)
+          router.refresh()
+          return
+        }
+      } catch {
+        // Transient poll failure — keep trying rather than giving up on one hiccup.
+      }
+    }
+
+    setSyncing(false)
+    setSyncError('Sync is taking longer than expected — check back shortly.')
+    router.refresh()
+  }
+
   async function handleSync() {
     setSyncing(true)
     setSyncResult(null)
@@ -122,29 +161,16 @@ export function StoreCard({ store }: StoreCardProps) {
       const res = await shopifyFetch(`/api/stores/${store.id}/sync`, { method: 'POST' })
       const data = await res.json()
 
-      if (res.ok) {
-        setSyncResult(`Synced ${data.productsSync} products`)
-        setNeedsReauth(false)
-      } else if (data.needs_reauth) {
-        setNeedsReauth(true)
-        setSyncError('Your Shopify access token has expired and needs to be refreshed.')
-      } else {
-        setSyncError(data.error || 'Sync failed')
+      if (!res.ok) {
+        setSyncError(data.error || 'Failed to start sync')
+        setSyncing(false)
+        return
       }
+
+      await pollSyncStatus()
     } catch (err) {
-      // A dropped connection (e.g. a large catalog's sync outliving the
-      // request, or any transient network error) doesn't mean the sync
-      // itself failed — the backend can finish writing every product even
-      // though this response never arrived. Without this catch, the throw
-      // would skip past setSyncing(false) entirely and leave the button
-      // stuck on "Syncing…" forever despite the sync having completed.
-      setSyncError('Lost connection while syncing — check "Last synced" below for the real result.')
-    } finally {
+      setSyncError('Could not reach the server to start the sync.')
       setSyncing(false)
-      // Unconditional: refreshes "Last synced" whether this request
-      // succeeded, returned an error, or never came back at all, so the
-      // timestamp is always the source of truth, not this button's state.
-      router.refresh()
     }
   }
 

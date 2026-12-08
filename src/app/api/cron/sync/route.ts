@@ -1,28 +1,33 @@
 /**
  * GET /api/cron/sync
  *
- * Scheduled full Shopify sync for every active store. Runs a full
- * (non-incremental) sync per store because inventory can change (e.g. a POS
- * sale) without touching product.updated_at, which an incremental sync would
- * miss. Also auto-enqueues generation for restocked in-stock variants after
- * each store's sync (autoEnqueueChanged: true -> autoGenerateRestockedVariants()).
+ * Scheduled full Shopify sync for every active store — queues one 'pending'
+ * sync_logs row per store and returns immediately. The catalog worker's
+ * DB-poll loop (src/workers/catalog-worker.ts) does the actual sync with no
+ * request-lifetime limit. Running every active store's full sync inline in
+ * this one request used to mean the real work (and this route's own
+ * maxDuration) could get cut off by Vercel's enforced function timeout well
+ * before every store finished — the later stores in the loop, or the later
+ * chunks of a big store's catalog, silently never got synced.
+ *
+ * Full (non-incremental) sync is still what gets queued for each store,
+ * because inventory can change (e.g. a POS sale) without touching
+ * product.updated_at, which an incremental sync would miss. Auto-enqueuing
+ * generation for restocked in-stock variants (autoEnqueueChanged) happens
+ * inside the worker's sync run, same as before.
  *
  * Auth:    CRON_SECRET bearer token (Authorization: Bearer <CRON_SECRET>), set by Vercel Cron
- * Returns: { results: Array<{ store, synced } | { store, error }> }, or
+ * Returns: { results: Array<{ store, queued: true } | { store, error }> }, or
  *          { message: 'No active stores' }
  *
- * Flow: verify bearer token -> load active stores -> per store, syncStoreProducts({ incremental: false, autoEnqueueChanged: true }) -> collect results
+ * Flow: verify bearer token -> load active stores -> per store, requestSync('cron') -> collect results
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient as createSupabaseAdmin } from '@supabase/supabase-js'
-import { syncStoreProducts } from '@/lib/shopify-sync'
+import { requestSync } from '@/lib/shopify-sync'
 
-// Matches the other sync routes (shopify/sync, stores/[storeId]/sync): a full
-// sync loops every product for every active store, which the previous
-// incremental-only cron never needed this much headroom for.
 export const dynamic = 'force-dynamic'
-export const maxDuration = 300
 
 function getAdminClient() {
   return createSupabaseAdmin(
@@ -51,20 +56,8 @@ export async function GET(request: NextRequest) {
 
   for (const store of stores) {
     try {
-      const synced = await syncStoreProducts({
-        storeId: store.id,
-        syncType: 'cron',
-        // Full sync: a sale through the POS/checkout depletes inventory
-        // without necessarily touching product.updated_at, so an incremental
-        // ("only products modified since last sync") sync can miss the exact
-        // stock changes this feature depends on.
-        incremental: false,
-        // Runs autoGenerateRestockedVariants after the sync — catches
-        // restocks the changed-product diff alone would miss.
-        autoEnqueueChanged: true,
-        supabase,
-      })
-      results.push({ store: store.shop_domain, synced })
+      await requestSync(store.id, 'cron', supabase)
+      results.push({ store: store.shop_domain, queued: true })
     } catch (err: any) {
       results.push({ store: store.shop_domain, error: err.message })
     }

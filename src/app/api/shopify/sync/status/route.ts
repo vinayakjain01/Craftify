@@ -52,9 +52,9 @@ export async function GET(request: NextRequest) {
 
   return NextResponse.json({
     storeId,
-    // 'running' only while the newest log says so — a completed log means idle
-    // even if stores.sync_status was never updated.
-    status: log?.status === 'running' ? 'running' : (store.sync_status ?? 'idle'),
+    // 'running' while the newest log is queued or in progress — a completed
+    // log means idle even if stores.sync_status was never updated.
+    status: log?.status === 'running' || log?.status === 'pending' ? 'running' : (store.sync_status ?? 'idle'),
     lastSyncedAt: store.last_synced_at,
     needsReauth: store.needs_reauth ?? false,
     lastRun: log ?? null,

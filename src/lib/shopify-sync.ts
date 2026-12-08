@@ -106,6 +106,64 @@ type SyncOptions = {
   autoEnqueueChanged?: boolean
   incremental?: boolean
   supabase: SupabaseClient
+  // Set by the worker when it claims a queued sync_logs row (see
+  // requestSync/claimPendingSyncs) — reuses that row instead of inserting a
+  // fresh 'running' one, so the request-to-completion lifecycle stays one row.
+  syncLogId?: string
+}
+
+/**
+ * Queue a sync instead of running it inline — inserts a 'pending' sync_logs
+ * row and returns immediately. The catalog worker's poll loop
+ * (claimPendingSyncs) picks it up with no request-lifetime limit, which is
+ * what a Vercel route calling syncStoreProducts directly doesn't have: large
+ * catalogs routinely outlive Vercel's actual function timeout, silently
+ * truncating the sync mid-way (see catalog-worker.ts).
+ */
+export async function requestSync(
+  storeId: string,
+  syncType: 'manual' | 'cron',
+  supabase: SupabaseClient
+) {
+  const { data, error } = await supabase
+    .from('sync_logs')
+    .insert({ store_id: storeId, sync_type: syncType, status: 'pending' })
+    .select()
+    .single()
+  if (error) throw new Error(error.message)
+  return data
+}
+
+/**
+ * Atomically claim up to `limit` pending sync_logs rows (oldest first),
+ * flipping each to 'running' one at a time so two worker ticks (or two worker
+ * processes) can never both pick up the same row.
+ */
+export async function claimPendingSyncs(
+  supabase: SupabaseClient,
+  limit: number
+): Promise<Array<{ id: string; store_id: string; sync_type: 'manual' | 'cron' }>> {
+  const { data: pending } = await supabase
+    .from('sync_logs')
+    .select('id, store_id, sync_type')
+    .eq('status', 'pending')
+    .order('started_at', { ascending: true })
+    .limit(limit)
+
+  if (!pending || pending.length === 0) return []
+
+  const claimed: Array<{ id: string; store_id: string; sync_type: 'manual' | 'cron' }> = []
+  for (const row of pending as any[]) {
+    const { data } = await supabase
+      .from('sync_logs')
+      .update({ status: 'running' })
+      .eq('id', row.id)
+      .eq('status', 'pending')
+      .select('id, store_id, sync_type')
+      .maybeSingle()
+    if (data) claimed.push(data as any)
+  }
+  return claimed
 }
 
 type ExistingProduct = {
@@ -139,6 +197,7 @@ export async function syncStoreProducts({
   autoEnqueueChanged = false,
   incremental = false,
   supabase,
+  syncLogId,
 }: SyncOptions): Promise<number> {
   const started = Date.now()
   const { data: store, error: storeError } = await supabase
@@ -153,11 +212,15 @@ export async function syncStoreProducts({
   // cron job, the manual route, the worker queue, or the OAuth callback.
   if (!store.is_active) throw new Error('Store is disconnected')
 
-  const { data: syncLog } = await supabase
-    .from('sync_logs')
-    .insert({ store_id: storeId, sync_type: syncType, status: 'running' })
-    .select()
-    .single()
+  const syncLog = syncLogId
+    ? { id: syncLogId }
+    : (
+        await supabase
+          .from('sync_logs')
+          .insert({ store_id: storeId, sync_type: syncType, status: 'running' })
+          .select()
+          .single()
+      ).data
 
   try {
     const synced = await syncProducts(store as StoreRow, {
@@ -168,7 +231,7 @@ export async function syncStoreProducts({
 
     await supabase
       .from('stores')
-      .update({ last_synced_at: new Date().toISOString() })
+      .update({ last_synced_at: new Date().toISOString(), needs_reauth: false })
       .eq('id', storeId)
 
     await supabase
@@ -236,15 +299,6 @@ async function syncProducts(
   )
 
   console.log('Products fetched:', shopifyProducts.length, 'Store:', store.shop_domain)
-  // Temporary diagnostic — pins down whether Shopify is actually returning
-  // image/media data for this store's catalog, or whether these products
-  // genuinely have none. Safe to remove once the images-not-showing issue
-  // is confirmed fixed.
-  const withImages = shopifyProducts.filter(p => p.images.length > 0).length
-  console.log('[image-diagnostic] products with at least one image:', withImages, '/', shopifyProducts.length)
-  if (shopifyProducts[0]) {
-    console.log('[image-diagnostic] sample product', shopifyProducts[0].title, '-> images:', JSON.stringify(shopifyProducts[0].images.slice(0, 2)))
-  }
   if (shopifyProducts.length === 0) return 0
 
   const existingByShopifyId = await loadExistingProducts(
