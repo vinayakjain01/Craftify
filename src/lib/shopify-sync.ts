@@ -60,6 +60,18 @@ async function ensureFreshToken(
   const accessToken = decryptToken(store.access_token)
   const refreshToken = decryptToken(store.refresh_token)
 
+  // decryptToken returns null both for "nothing stored" and "failed to
+  // decrypt" — only the latter is a real problem here. Sending the raw
+  // ciphertext to Shopify as a bearer token (the old behavior) produces a
+  // generic 401 that gets misclassified below as an expired/invalid Shopify
+  // token, prompting a pointless reconnect that can't actually fix a
+  // TOKEN_ENCRYPTION_KEY mismatch between environments.
+  if (store.access_token && !accessToken) {
+    throw new Error(
+      'Stored Shopify credentials failed to decrypt — verify TOKEN_ENCRYPTION_KEY matches between Vercel and the worker process'
+    )
+  }
+
   const expiresAt = store.token_expires_at ? Date.parse(store.token_expires_at) : null
 
   // No expiry recorded means a legacy non-expiring token — nothing to refresh,
