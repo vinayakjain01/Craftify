@@ -236,6 +236,15 @@ async function syncProducts(
   )
 
   console.log('Products fetched:', shopifyProducts.length, 'Store:', store.shop_domain)
+  // Temporary diagnostic — pins down whether Shopify is actually returning
+  // image/media data for this store's catalog, or whether these products
+  // genuinely have none. Safe to remove once the images-not-showing issue
+  // is confirmed fixed.
+  const withImages = shopifyProducts.filter(p => p.images.length > 0).length
+  console.log('[image-diagnostic] products with at least one image:', withImages, '/', shopifyProducts.length)
+  if (shopifyProducts[0]) {
+    console.log('[image-diagnostic] sample product', shopifyProducts[0].title, '-> images:', JSON.stringify(shopifyProducts[0].images.slice(0, 2)))
+  }
   if (shopifyProducts.length === 0) return 0
 
   const existingByShopifyId = await loadExistingProducts(
