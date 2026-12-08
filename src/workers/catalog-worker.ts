@@ -198,7 +198,11 @@ async function syncPollTick() {
           console.log(`[worker:sync-poll] store=${row.store_id} synced=${synced} ms=${elapsed}`)
           logPerf('worker.product_sync.job', elapsed, { storeId: row.store_id, synced })
         } catch (err: any) {
-          console.error(`[worker:sync-poll] store=${row.store_id} failed:`, err.message)
+          // err.message on a fetch failure is just the generic string "fetch
+          // failed" — the actual reason (DNS, reset, timeout) lives on
+          // err.cause, which the previous log line discarded, leaving no way
+          // to tell network causes apart from anything else that throws here.
+          console.error(`[worker:sync-poll] store=${row.store_id} failed:`, err.message, err.cause ?? '')
         }
       })
     )

@@ -276,11 +276,15 @@ export async function syncStoreProducts({
         .eq('id', storeId)
     }
 
+    // err.message on a fetch failure is just the generic "fetch failed" —
+    // the actual DNS/connection/timeout reason lives on err.cause, and without
+    // it a failed sync's error_message gives no way to diagnose why.
+    const causeMsg = err?.cause ? ` (cause: ${err.cause.code ?? err.cause.message ?? err.cause})` : ''
     await supabase
       .from('sync_logs')
       .update({
         status: 'failed',
-        error_message: err.message,
+        error_message: `${err.message}${causeMsg}`,
         completed_at: new Date().toISOString(),
       })
       .eq('id', syncLog?.id)
