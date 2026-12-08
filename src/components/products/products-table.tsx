@@ -1,9 +1,37 @@
 'use client'
 
+import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Badge } from '@/components/ui/badge'
 import { formatDistanceToNow } from 'date-fns'
 import { StatusBadge, type StatusTone } from '@/components/ui/status-badge'
+import { shopifyThumbnailUrl } from '@/lib/shopify-image'
+import { ImageOff } from 'lucide-react'
+
+/** Row thumbnail — requests a CDN-resized derivative (not the original,
+ * often several thousand px wide) and falls back to a clear "no image"
+ * icon instead of a blank box, whether the product has no synced image at
+ * all or the one it has fails to load. */
+function ProductThumbnail({ src, alt }: { src: string | undefined; alt: string }) {
+  const [failed, setFailed] = useState(false)
+  if (!src || failed) {
+    return (
+      <div className="w-full h-full flex items-center justify-center text-muted-foreground/50">
+        <ImageOff className="h-4 w-4" />
+      </div>
+    )
+  }
+  return (
+    <img
+      src={shopifyThumbnailUrl(src, 80)}
+      alt={alt}
+      className="w-full h-full object-cover"
+      loading="lazy"
+      decoding="async"
+      onError={() => setFailed(true)}
+    />
+  )
+}
 
 export interface ProductVariantLite {
   id: string
@@ -116,9 +144,7 @@ export function ProductsTable({
                 <td className="p-3">
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-md bg-muted overflow-hidden flex-shrink-0">
-                      {imageUrl && (
-                        <img src={imageUrl} alt={product.title} className="w-full h-full object-cover" />
-                      )}
+                      <ProductThumbnail src={imageUrl} alt={product.title} />
                     </div>
                     <div className="min-w-0">
                       <p className="font-medium line-clamp-1">{product.title}</p>

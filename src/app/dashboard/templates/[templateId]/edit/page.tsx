@@ -42,7 +42,11 @@ export default async function EditTemplatePage({
         product_images(src, is_primary)
       `)
       .eq('store_id', activeStoreId)
-      .eq('status', 'active')
+      // Creative generation is an internal tool, not the storefront — a
+      // draft/unpublished product still needs a preview image while its
+      // creatives are being built. Archived is the one status excluded,
+      // since those products are retired, not pending publish.
+      .neq('status', 'archived')
       .order('updated_at', { ascending: false })
       .limit(100)
 

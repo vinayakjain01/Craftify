@@ -5,6 +5,7 @@ import { useBuilderStore, PreviewProduct } from '@/stores/builder-store'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Eye, EyeOff, Search } from 'lucide-react'
+import { shopifyThumbnailUrl } from '@/lib/shopify-image'
 
 interface Product {
   id: string
@@ -97,7 +98,15 @@ export function ProductPreviewSelector({ products }: Props) {
                   onClick={() => selectProduct(p)}
                 >
                   <div className="w-8 h-8 rounded bg-muted overflow-hidden flex-shrink-0">
-                    {img && <img src={img.src} alt="" className="w-full h-full object-cover" />}
+                    {img && (
+                      <img
+                        src={shopifyThumbnailUrl(img.src, 64)}
+                        alt=""
+                        className="w-full h-full object-cover"
+                        loading="lazy"
+                        decoding="async"
+                      />
+                    )}
                   </div>
                   <div className="min-w-0">
                     <p className="text-xs font-medium truncate">{p.title}</p>
