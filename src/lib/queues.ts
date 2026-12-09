@@ -98,7 +98,11 @@ export async function enqueueGenerationJobs(
     name: 'generate-creative',
     data: { jobId },
     opts: {
-      jobId:    `generation:${jobId}`,
+      // BullMQ rejects a custom id containing ':' ("Custom Id cannot contain
+      // :"), so this can't use the obvious "generation:<id>" separator —
+      // every addBulk call was silently failing here and falling back to the
+      // slower DB-poll path, which masked it since jobs still got processed.
+      jobId:    `generation-${jobId}`,
       // Each successive job in the batch gets a slightly lower priority so that
       // other stores' jobs interleave between large batches from one store.
       priority: basePriority + i,

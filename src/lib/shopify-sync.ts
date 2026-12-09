@@ -503,7 +503,9 @@ async function autoGenerateRestockedVariants(
       {
         storeId,
         productIds,
-        batchId: `restock-${randomUUID()}`,
+        // batch_id is a uuid column — a "restock-" prefix made every insert
+        // here fail with "invalid input syntax for type uuid".
+        batchId: randomUUID(),
         imageScope: 'first',   // first pose only on auto-restock
         basePriority: 200,     // lower than user-triggered generates
       },
