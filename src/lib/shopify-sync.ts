@@ -323,14 +323,21 @@ async function syncProducts(
   // total is known as soon as the Shopify fetch completes, well before the
   // slower write phase below.
   if (syncLogId) {
-    const { error } = await supabase
-      .from('sync_logs')
-      .update({ total_products: shopifyProducts.length, products_synced: 0 })
-      .eq('id', syncLogId)
-    // Non-fatal — progress reporting must never break the sync itself — but
-    // silent is how the "total_products" column missing in prod would have
-    // gone unnoticed indefinitely.
-    if (error) console.warn('[sync] progress update (total_products) failed:', error.message)
+    // try/catch, not just an `error` check — a transient network blip makes
+    // this call reject outright, and an uncaught rejection here would abort
+    // the whole sync over a mere progress-bar update. Non-fatal — progress
+    // reporting must never break the sync itself — but silent is how the
+    // "total_products" column missing in prod would have gone unnoticed
+    // indefinitely, hence the warn either way.
+    try {
+      const { error } = await supabase
+        .from('sync_logs')
+        .update({ total_products: shopifyProducts.length, products_synced: 0 })
+        .eq('id', syncLogId)
+      if (error) console.warn('[sync] progress update (total_products) failed:', error.message)
+    } catch (err) {
+      console.warn('[sync] progress update (total_products) threw:', serializeError(err))
+    }
   }
 
   const existingByShopifyId = await loadExistingProducts(
@@ -359,11 +366,15 @@ async function syncProducts(
     }
 
     if (syncLogId) {
-      const { error: progressError } = await supabase
-        .from('sync_logs')
-        .update({ products_synced: productIdByShopifyId.size })
-        .eq('id', syncLogId)
-      if (progressError) console.warn('[sync] progress update (products_synced) failed:', progressError.message)
+      try {
+        const { error: progressError } = await supabase
+          .from('sync_logs')
+          .update({ products_synced: productIdByShopifyId.size })
+          .eq('id', syncLogId)
+        if (progressError) console.warn('[sync] progress update (products_synced) failed:', progressError.message)
+      } catch (err) {
+        console.warn('[sync] progress update (products_synced) threw:', serializeError(err))
+      }
     }
   }
 
