@@ -6,7 +6,11 @@ import { useRouter } from 'next/navigation'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { RefreshCw, Store, Copy, Check, ChevronDown, ChevronUp, AlertTriangle, ExternalLink } from 'lucide-react'
+import { Input } from '@/components/ui/input'
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
+} from '@/components/ui/dialog'
+import { RefreshCw, Store, Copy, Check, ChevronDown, ChevronUp, AlertTriangle, ExternalLink, Trash2 } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 
 interface StoreCardProps {
@@ -94,6 +98,21 @@ export function StoreCard({ store }: StoreCardProps) {
 
   const [disconnecting, setDisconnecting] = useState(false)
   const [isActive, setIsActive] = useState(store.is_active)
+  const [removeOpen, setRemoveOpen] = useState(false)
+  const [removeConfirmText, setRemoveConfirmText] = useState('')
+  const [removing, setRemoving] = useState(false)
+  const storeLabel = store.shop_name || store.shop_domain
+
+  async function handleRemove() {
+    setRemoving(true)
+    try {
+      await shopifyFetch(`/api/stores/${store.id}`, { method: 'DELETE' })
+      setRemoveOpen(false)
+      router.refresh()
+    } finally {
+      setRemoving(false)
+    }
+  }
 
   async function handleDisconnect() {
     if (
@@ -242,6 +261,15 @@ export function StoreCard({ store }: StoreCardProps) {
                 </Button>
               </>
             )}
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8 text-muted-foreground hover:text-red-600"
+              title="Remove store"
+              onClick={() => { setRemoveConfirmText(''); setRemoveOpen(true) }}
+            >
+              <Trash2 className="h-4 w-4" />
+            </Button>
             <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setShowFeed(!showFeed)}>
               {showFeed ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
             </Button>
@@ -300,6 +328,43 @@ export function StoreCard({ store }: StoreCardProps) {
           </div>
         )}
       </CardContent>
+
+      <Dialog open={removeOpen} onOpenChange={setRemoveOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Remove {storeLabel}?</DialogTitle>
+            <DialogDescription>
+              This permanently deletes this store and everything derived from
+              it — products, variants, images, templates, rules, generated
+              creatives, and sync history. Unlike Disconnect, this cannot be
+              undone; reconnecting the store later starts from nothing.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <label className="text-xs text-muted-foreground">
+              Type <span className="font-medium text-foreground">{storeLabel}</span> to confirm
+            </label>
+            <Input
+              value={removeConfirmText}
+              onChange={e => setRemoveConfirmText(e.target.value)}
+              placeholder={storeLabel}
+              autoComplete="off"
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRemoveOpen(false)} disabled={removing}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={handleRemove}
+              disabled={removing || removeConfirmText !== storeLabel}
+            >
+              {removing ? 'Removing…' : 'Remove permanently'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Card>
   )
 }
