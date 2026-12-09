@@ -146,6 +146,8 @@ export async function requestSync(
   return data
 }
 
+export { hasPendingOrRunningSync } from './sync-logs'
+
 /**
  * Atomically claim up to `limit` pending sync_logs rows (oldest first),
  * flipping each to 'running' one at a time so two worker ticks (or two worker
