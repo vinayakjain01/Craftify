@@ -367,6 +367,16 @@ interface VariantRow {
   is_sold_out: boolean | null
 }
 
+/** Just the fields resolveTemplateFromRules needs — see runJob's own identical select. */
+interface RuleProductRow {
+  id: string
+  tags: string[] | null
+  vendor: string | null
+  product_type: string | null
+  price: number | null
+  compare_at_price: number | null
+}
+
 export interface GenerationRow {
   store_id: string
   product_id: string
@@ -405,32 +415,72 @@ export async function computeGenerationRows(
 ): Promise<GenerationRow[]> {
   if (productIds.length === 0) return []
 
-  // v2 fans out per VARIANT: each variant carries its own price, stock and
-  // sold-out state, all of which appear in the creative's dynamic fields and
-  // conditional badges. One job per product would render every colour/size with
-  // variant[0]'s numbers.
-  //
-  // Products with no variant rows still get a single product-level job, so a
-  // catalog that has not been re-synced since the variant migration keeps working.
-  //
-  // Chunked: an un-chunked .in() over a large productIds list failed outright
-  // above ~300-400 UUIDs, and the previous console.warn-and-continue swallowed
-  // that into `variants = []` — every product then silently took the
-  // no-variant legacy branch below, which is why "all variants + all poses"
-  // only ever rendered one fallback image per product on a large catalog.
-  const allVariants = await fetchAllChunked<VariantRow>(
-    productIds,
-    'variant lookup',
-    (idChunk, from, to) => supabase
-      .from('product_variants')
-      .select('id, product_id, shopify_variant_id, option1, option2, option3, is_sold_out')
-      .in('product_id', idChunk)
-      // id as a tiebreaker: position repeats across different products, and
-      // .range() pagination needs a fully deterministic order to not
-      // duplicate or drop rows between pages.
-      .order('position', { ascending: true })
-      .order('id', { ascending: true })
-      .range(from, to)
+  // Rule-filtered up front: a product with no matching active rule produces
+  // zero rows here, rather than a job that's created and then immediately
+  // marked 'skipped' at processing time. Mirrors runJob's own resolution
+  // EXACTLY (product-level fields only, no variant override — runJob never
+  // passes a variant to resolveTemplateFromRules either, see generation-queue.ts's
+  // runJob) so a product that will match at generation time always matches
+  // here too, and the "Will generate: N jobs" estimate is never a number
+  // that's mostly going to be thrown away as skipped.
+  const [allVariants, ruleProducts, rules] = await Promise.all([
+    // v2 fans out per VARIANT: each variant carries its own price, stock and
+    // sold-out state, all of which appear in the creative's dynamic fields and
+    // conditional badges. One job per product would render every colour/size with
+    // variant[0]'s numbers.
+    //
+    // Products with no variant rows still get a single product-level job, so a
+    // catalog that has not been re-synced since the variant migration keeps working.
+    //
+    // Chunked: an un-chunked .in() over a large productIds list failed outright
+    // above ~300-400 UUIDs, and the previous console.warn-and-continue swallowed
+    // that into `variants = []` — every product then silently took the
+    // no-variant legacy branch below, which is why "all variants + all poses"
+    // only ever rendered one fallback image per product on a large catalog.
+    fetchAllChunked<VariantRow>(
+      productIds,
+      'variant lookup',
+      (idChunk, from, to) => supabase
+        .from('product_variants')
+        .select('id, product_id, shopify_variant_id, option1, option2, option3, is_sold_out')
+        .in('product_id', idChunk)
+        // id as a tiebreaker: position repeats across different products, and
+        // .range() pagination needs a fully deterministic order to not
+        // duplicate or drop rows between pages.
+        .order('position', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to)
+    ),
+    fetchAllChunked<RuleProductRow>(
+      productIds,
+      'rule product lookup',
+      (idChunk, from, to) => supabase
+        .from('products')
+        .select('id, tags, vendor, product_type, price, compare_at_price')
+        .in('id', idChunk)
+        .order('id', { ascending: true })
+        .range(from, to)
+    ),
+    getActiveTemplateRules(storeId),
+  ])
+
+  const matchedProductIds = new Set(
+    ruleProducts
+      .filter(p => resolveTemplateFromRules(
+        {
+          id: p.id,
+          tags: p.tags || [],
+          vendor: p.vendor,
+          product_type: p.product_type,
+          price: p.price,
+          compare_at_price: p.compare_at_price,
+        },
+        rules
+      ) !== null)
+      .map(p => p.id)
+  )
+  console.log(
+    `[computeGenerationRows] ${matchedProductIds.size}/${productIds.length} product(s) matched an active rule`
   )
 
   // Products with at least one synced variant row, in or out of stock — needed
@@ -475,6 +525,10 @@ export async function computeGenerationRows(
   const rows: GenerationRow[] = []
 
   for (const pid of productIds) {
+    // No active rule resolves a template for this product — runJob would
+    // mark every one of its jobs 'skipped' anyway, so no row is created at all.
+    if (!matchedProductIds.has(pid)) continue
+
     const productVariants = variantsByProduct.get(pid)
 
     // Legacy path: no synced variants for this product. Unaffected by
