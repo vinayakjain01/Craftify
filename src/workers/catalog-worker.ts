@@ -7,6 +7,7 @@ import {
 import type { JobContext } from '@/lib/generation-queue'
 import { syncStoreProducts, claimPendingSyncs } from '@/lib/shopify-sync'
 import { logPerf } from '@/lib/perf'
+import { serializeError } from '@/lib/concurrency'
 
 const connection = getRedisConnection()
 
@@ -99,6 +100,37 @@ async function resetStuckJobs() {
       console.log(`[worker:startup] Reset ${count} stuck processing jobs back to pending`)
     } else {
       console.log('[worker:startup] No stuck jobs found — clean start')
+    }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// sync_logs has no equivalent of generation_jobs' retry-on-restart — a sync
+// that gets SIGKILL'd by the OOM killer mid-run never reaches its own catch
+// block, so the row stays at status 'running' forever. The status route reads
+// the newest row for a store, so a stuck one makes the Settings UI show an
+// endless "Syncing…" for a run that in fact died a while ago. Mark it failed
+// on boot instead of leaving it to confuse every future status check.
+// ─────────────────────────────────────────────────────────────────────────────
+async function resetStuckSyncs() {
+  const { data, error } = await admin
+    .from('sync_logs')
+    .update({
+      status: 'failed',
+      error_message: 'Worker restarted mid-sync — the previous process crashed or was killed before it could record a result',
+      completed_at: new Date().toISOString(),
+    })
+    .eq('status', 'running')
+    .select('id')
+
+  if (error) {
+    console.error('[worker:startup] Failed to reset stuck syncs:', error.message)
+  } else {
+    const count = data?.length ?? 0
+    if (count > 0) {
+      console.warn(`[worker:startup] Marked ${count} stuck 'running' sync(s) as failed`)
+    } else {
+      console.log('[worker:startup] No stuck syncs found — clean start')
     }
   }
 }
@@ -198,11 +230,10 @@ async function syncPollTick() {
           console.log(`[worker:sync-poll] store=${row.store_id} synced=${synced} ms=${elapsed}`)
           logPerf('worker.product_sync.job', elapsed, { storeId: row.store_id, synced })
         } catch (err: any) {
-          // err.message on a fetch failure is just the generic string "fetch
-          // failed" — the actual reason (DNS, reset, timeout) lives on
-          // err.cause, which the previous log line discarded, leaving no way
-          // to tell network causes apart from anything else that throws here.
-          console.error(`[worker:sync-poll] store=${row.store_id} failed:`, err.message, err.cause ?? '')
+          // err.message alone was a generic string with no further clue —
+          // serializeError captures every own property (cause, code, errno,
+          // syscall) wherever Node actually attached the real reason.
+          console.error(`[worker:sync-poll] store=${row.store_id} failed:`, serializeError(err))
         }
       })
     )
@@ -240,7 +271,7 @@ console.log('[worker] catalog workers starting…', {
   queues: QUEUE_NAMES,
 })
 
-resetStuckJobs().then(() => {
+Promise.all([resetStuckJobs(), resetStuckSyncs()]).then(() => {
   console.log(`[worker:db-poll] Starting DB poll loop every ${DB_POLL_INTERVAL_MS}ms`)
   dbPollTick()
   syncPollTick()

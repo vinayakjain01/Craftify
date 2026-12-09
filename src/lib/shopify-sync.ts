@@ -18,7 +18,7 @@
 
 import { SupabaseClient } from '@supabase/supabase-js'
 import { randomUUID } from 'crypto'
-import { chunkArray, withRetry } from '@/lib/concurrency'
+import { chunkArray, withRetry, serializeError } from '@/lib/concurrency'
 import { logPerf, measureAsync } from '@/lib/perf'
 import { createShopifyClient, ShopifyProduct } from '@/lib/shopify'
 import { enqueueGeneration, findUncoveredInStockVariants } from '@/lib/generation-queue'
@@ -277,15 +277,14 @@ export async function syncStoreProducts({
         .eq('id', storeId)
     }
 
-    // err.message on a fetch failure is just the generic "fetch failed" —
-    // the actual DNS/connection/timeout reason lives on err.cause, and without
-    // it a failed sync's error_message gives no way to diagnose why.
-    const causeMsg = err?.cause ? ` (cause: ${err.cause.code ?? err.cause.message ?? err.cause})` : ''
+    // err.message alone is often a generic string ("fetch failed" carries no
+    // code or reason) — serializeError captures every own property (cause,
+    // code, errno, syscall) wherever Node actually put the real reason.
     await supabase
       .from('sync_logs')
       .update({
         status: 'failed',
-        error_message: `${err.message}${causeMsg}`,
+        error_message: serializeError(err),
         completed_at: new Date().toISOString(),
       })
       .eq('id', syncLog?.id)
@@ -315,7 +314,7 @@ async function syncProducts(
       updatedAtMin: incremental ? store.last_synced_at || undefined : undefined,
     }),
     { storeId: store.id, incremental }
-  ))
+  ), { label: 'shopify.products.fetch_all' })
 
   console.log('Products fetched:', shopifyProducts.length, 'Store:', store.shop_domain)
   if (shopifyProducts.length === 0) return 0
@@ -352,7 +351,7 @@ async function syncProducts(
         .upsert(batch, { onConflict: 'store_id,shopify_id' })
         .select('id, shopify_id'),
       { rows: batch.length, storeId: store.id }
-    ))
+    ), { label: 'supabase.products.batch_upsert' })
     if (error) throw new Error(error.message)
 
     for (const product of data || []) {
@@ -521,7 +520,7 @@ async function loadExistingProducts(
         .eq('store_id', storeId)
         .in('shopify_id', ids),
       { rows: ids.length, storeId }
-    ))
+    ), { label: 'supabase.products.existing_lookup' })
     if (error) throw new Error(error.message)
     for (const row of data || []) {
       existingByShopifyId.set((row as ExistingProduct).shopify_id, row as ExistingProduct)
@@ -632,7 +631,7 @@ async function replaceProductVariants(
         .from('product_variants')
         .upsert(batch, { onConflict: 'store_id,shopify_variant_id' }),
       { rows: batch.length, storeId }
-    ))
+    ), { label: 'supabase.product_variants.batch_upsert' })
     if (error) throw new Error(error.message)
   }
 
@@ -665,7 +664,7 @@ async function replaceProductVariants(
           .order('id', { ascending: true })
           .range(from, from + 1000 - 1),
         { rows: chunk.length, storeId }
-      ))
+      ), { label: 'supabase.product_variants.reconcile_lookup' })
       if (error) throw new Error(error.message)
 
       for (const row of existing ?? []) {
@@ -680,7 +679,10 @@ async function replaceProductVariants(
   }
 
   for (const chunk of chunkArray(staleIds, 200)) {
-    const { error } = await withRetry(async () => supabase.from('product_variants').delete().in('id', chunk))
+    const { error } = await withRetry(
+      async () => supabase.from('product_variants').delete().in('id', chunk),
+      { label: 'supabase.product_variants.stale_delete' }
+    )
     if (error) throw new Error(error.message)
   }
 
@@ -738,7 +740,7 @@ async function loadExistingVariantPrints(
           .order('id', { ascending: true })
           .range(from, from + 1000 - 1),
         { rows: ids.length }
-      ))
+      ), { label: 'supabase.product_variants.existing_lookup' })
       // A missing table (migration 002 not applied yet) must not break syncing —
       // change detection just falls back to the product-level comparison.
       if (error) {
@@ -824,7 +826,7 @@ async function replaceProductImages(
       'supabase.product_images.batch_delete',
       () => supabase.from('product_images').delete().in('product_id', productIds),
       { rows: productIds.length }
-    ))
+    ), { label: 'supabase.product_images.batch_delete' })
     if (error) throw new Error(error.message)
   }
 
@@ -833,7 +835,7 @@ async function replaceProductImages(
       'supabase.product_images.batch_insert',
       () => supabase.from('product_images').insert(batch),
       { rows: batch.length }
-    ))
+    ), { label: 'supabase.product_images.batch_insert' })
     if (error) throw new Error(error.message)
   }
 }

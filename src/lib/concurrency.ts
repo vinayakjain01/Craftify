@@ -9,7 +9,30 @@
  *     number of in-flight calls.
  *   - chunkArray — splits an array into fixed-size sub-arrays.
  *   - withRetry — retries a call a few times on transient network failures.
+ *   - serializeError — full error detail (message, name, code, cause) for logging.
  */
+
+/**
+ * Full error detail for logging. `err.message` alone can be a generic string
+ * (undici's "fetch failed" carries no code or reason in the message itself),
+ * and `err.cause` is where the real reason usually lives — but Node doesn't
+ * guarantee every thrown error sets it, so this also captures every other own
+ * property (code, errno, syscall) in case that's where it ended up instead.
+ */
+export function serializeError(err: unknown): string {
+  if (!(err instanceof Error)) return String(err)
+  const plain: Record<string, unknown> = {}
+  for (const key of Object.getOwnPropertyNames(err)) {
+    if (key === 'stack') continue
+    plain[key] = (err as any)[key]
+  }
+  if (err.cause instanceof Error) plain.cause = serializeError(err.cause)
+  try {
+    return JSON.stringify(plain)
+  } catch {
+    return `${err.name}: ${err.message}`
+  }
+}
 
 /**
  * Map `items` through `mapper`, running at most `concurrency` calls at once.
@@ -60,14 +83,23 @@ const TRANSIENT_ERROR_PATTERN = /fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI
  */
 export async function withRetry<T>(
   fn: () => Promise<T>,
-  { retries = 3, baseDelayMs = 500 }: { retries?: number; baseDelayMs?: number } = {}
+  { retries = 3, baseDelayMs = 500, label }: { retries?: number; baseDelayMs?: number; label?: string } = {}
 ): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await fn()
     } catch (err: any) {
       const msg = String(err?.message || err)
-      if (attempt >= retries || !TRANSIENT_ERROR_PATTERN.test(msg)) throw err
+      const transient = TRANSIENT_ERROR_PATTERN.test(msg)
+      // Logged on every attempt, not just the final throw — this is the only
+      // way to tell "retried 3 times and still failed" apart from "never
+      // actually retried," and to see the full error (err.message alone was
+      // a generic "fetch failed" with no further clue where it came from).
+      console.warn(
+        `[withRetry]${label ? ` ${label}` : ''} attempt ${attempt + 1}${transient ? '' : ' (non-transient)'} failed:`,
+        serializeError(err)
+      )
+      if (attempt >= retries || !transient) throw err
       await new Promise(resolve => setTimeout(resolve, baseDelayMs * 2 ** attempt))
     }
   }
