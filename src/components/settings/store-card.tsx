@@ -210,6 +210,11 @@ export function StoreCard({ store }: StoreCardProps) {
                   Last synced {formatDistanceToNow(new Date(store.last_synced_at), { addSuffix: true })}
                 </p>
               )}
+              {syncing && !syncProgress && (
+                <p className="text-xs text-muted-foreground mt-1">
+                  Fetching products from Shopify… (can take a couple of minutes for a large catalog)
+                </p>
+              )}
               {syncing && syncProgress && (
                 <p className="text-xs text-muted-foreground mt-1">
                   Syncing {syncProgress.synced} / {syncProgress.total} products…
