@@ -6,7 +6,7 @@ import {
   getAdminClient, processGenerationJob, processBatch, createJobContext,
 } from '@/lib/generation-queue'
 import type { JobContext } from '@/lib/generation-queue'
-import { syncStoreProducts, claimPendingSyncs } from '@/lib/shopify-sync'
+import { syncStoreProducts, claimPendingSyncs, queueActiveStoreSyncs } from '@/lib/shopify-sync'
 import { logPerf } from '@/lib/perf'
 import { serializeError } from '@/lib/concurrency'
 
@@ -31,6 +31,12 @@ if (!connection) {
 const generationConcurrency = parseInt(process.env.WORKER_GENERATION_CONCURRENCY || '2', 10)
 const syncConcurrency = parseInt(process.env.WORKER_SYNC_CONCURRENCY || '2', 10)
 const DB_POLL_INTERVAL_MS = parseInt(process.env.DB_POLL_INTERVAL_MS || '3000', 10)
+// Vercel Hobby's cron is capped at once daily — unset (0) by default so
+// behavior doesn't change unless this is explicitly opted into. Set to e.g.
+// 8 for 3x/day, 12 for 2x/day. Runs in-process here instead of needing a
+// paid Vercel plan or a separate system cron hitting /api/cron/sync.
+const SYNC_SCHEDULE_INTERVAL_MS =
+  parseFloat(process.env.SYNC_SCHEDULE_INTERVAL_HOURS || '0') * 60 * 60 * 1000
 
 const admin = getAdminClient()
 
@@ -254,6 +260,24 @@ async function syncPollTick() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Scheduled sync — queues a full sync for every active store on a fixed
+// interval (SYNC_SCHEDULE_INTERVAL_MS), independent of Vercel's cron. Reuses
+// queueActiveStoreSyncs() so this agrees exactly with /api/cron/sync about
+// what "due for a sync" means and never double-queues a store still mid-run.
+// ─────────────────────────────────────────────────────────────────────────────
+async function scheduledSyncTick() {
+  try {
+    const results = await queueActiveStoreSyncs(admin)
+    const queued = results.filter(r => r.queued).length
+    if (queued > 0) {
+      console.log(`[worker:scheduled-sync] queued ${queued}/${results.length} store sync(s)`)
+    }
+  } catch (err: any) {
+    console.error('[worker:scheduled-sync] Error:', err.message)
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Shutdown
 // ─────────────────────────────────────────────────────────────────────────────
 async function shutdown() {
@@ -283,4 +307,10 @@ Promise.all([resetStuckJobs(), resetStuckSyncs()]).then(() => {
   console.log(`[worker:db-poll] Starting DB poll loop every ${DB_POLL_INTERVAL_MS}ms`)
   dbPollTick()
   syncPollTick()
+
+  if (SYNC_SCHEDULE_INTERVAL_MS > 0) {
+    console.log(`[worker:scheduled-sync] Queuing a sync for every active store every ${SYNC_SCHEDULE_INTERVAL_MS / 3_600_000}h`)
+    scheduledSyncTick()
+    setInterval(scheduledSyncTick, SYNC_SCHEDULE_INTERVAL_MS)
+  }
 })

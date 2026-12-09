@@ -25,6 +25,7 @@ import { enqueueGeneration, findUncoveredInStockVariants } from '@/lib/generatio
 import { decryptToken, encryptToken } from '@/lib/token-encryption'
 import { upsertProducts } from '@/lib/mongodb/products'
 import { isMongoConfigured } from '@/lib/mongodb/client'
+import { hasPendingOrRunningSync } from '@/lib/sync-logs'
 
 type StoreRow = {
   id: string
@@ -147,6 +148,45 @@ export async function requestSync(
 }
 
 export { hasPendingOrRunningSync } from './sync-logs'
+
+export interface QueueSyncResult {
+  store: string
+  queued?: true
+  skipped?: string
+  error?: string
+}
+
+/**
+ * Queue a full sync for every active store, skipping any store that already
+ * has a pending/running sync_logs row. Shared by /api/cron/sync (Vercel's own
+ * cron, capped at once daily on Hobby) and the worker's in-process scheduler
+ * (src/workers/catalog-worker.ts's SYNC_SCHEDULE_INTERVAL_HOURS loop, which
+ * is how this project gets more-than-daily sync without needing a paid Vercel
+ * plan) — both must agree on exactly what "due for a sync" means.
+ */
+export async function queueActiveStoreSyncs(supabase: SupabaseClient): Promise<QueueSyncResult[]> {
+  const { data: stores } = await supabase
+    .from('stores')
+    .select('id, shop_domain')
+    .eq('is_active', true)
+
+  if (!stores || stores.length === 0) return []
+
+  const results: QueueSyncResult[] = []
+  for (const store of stores as Array<{ id: string; shop_domain: string }>) {
+    try {
+      if (await hasPendingOrRunningSync(store.id, supabase)) {
+        results.push({ store: store.shop_domain, skipped: 'sync already in progress' })
+        continue
+      }
+      await requestSync(store.id, 'cron', supabase)
+      results.push({ store: store.shop_domain, queued: true })
+    } catch (err: any) {
+      results.push({ store: store.shop_domain, error: err.message })
+    }
+  }
+  return results
+}
 
 /**
  * Atomically claim up to `limit` pending sync_logs rows (oldest first),
