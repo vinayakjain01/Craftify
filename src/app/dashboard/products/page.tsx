@@ -3,6 +3,7 @@ import { Suspense } from 'react'
 import { SupabaseClient } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 import { getActiveStore } from '@/lib/active-store'
+import { fetchAllPagesParallel } from '@/lib/paginate'
 import { Button } from '@/components/ui/button'
 import { Store, Package } from 'lucide-react'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -41,27 +42,33 @@ async function fetchInStockProductIds(
   tag: string | undefined,
   supabase: SupabaseClient
 ): Promise<Array<{ id: string; updated_at: string }>> {
-  const seen = new Map<string, string>() // id -> updated_at
   const PAGE = 1000
 
-  for (let from = 0; ; from += PAGE) {
-    let q = supabase
-      .from('products')
-      .select('id, updated_at, product_variants!inner(is_sold_out)')
-      .eq('store_id', storeId)
-      .eq('product_variants.is_sold_out', false)
-      .order('id', { ascending: true })
-      .range(from, from + PAGE - 1)
-
+  function filtered(q: any) {
+    q = q.eq('store_id', storeId).eq('product_variants.is_sold_out', false)
     if (search) q = q.ilike('title', `%${search}%`)
     if (tag) q = q.contains('tags', [tag])
-
-    const { data, error } = await q
-    if (error) throw new Error(error.message)
-    if (!data || data.length === 0) break
-    for (const row of data as any[]) seen.set(row.id, row.updated_at)
-    if (data.length < PAGE) break
+    return q
   }
+
+  const rows = await fetchAllPagesParallel<any>(
+    filtered(
+      supabase
+        .from('products')
+        .select('id, product_variants!inner(is_sold_out)', { count: 'exact', head: true })
+    ),
+    (from, to) =>
+      filtered(
+        supabase.from('products').select('id, updated_at, product_variants!inner(is_sold_out)')
+      )
+        .order('id', { ascending: true })
+        .range(from, to),
+    PAGE,
+    'fetchInStockProductIds'
+  )
+
+  const seen = new Map<string, string>() // id -> updated_at
+  for (const row of rows) seen.set(row.id, row.updated_at)
 
   return Array.from(seen, ([id, updated_at]) => ({ id, updated_at }))
     .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime())

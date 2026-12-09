@@ -52,6 +52,7 @@ import { uploadBuffer } from '@/lib/cloudinary'
 import { getProductLayerBundle } from '@/lib/product-layer-engine'
 import { recordCreative } from '@/lib/creatives'
 import { mapWithConcurrency } from '@/lib/concurrency'
+import { fetchAllPagesParallel } from '@/lib/paginate'
 import { logPerf, measureAsync } from '@/lib/perf'
 import { enqueueGenerationJobs, redisQueuesEnabled } from '@/lib/queues'
 import type { CompositorBundle } from '@/types/product-layer'
@@ -200,22 +201,26 @@ async function fetchAllInStockVariants(
   supabase: SupabaseClient
 ): Promise<Array<{ id: string; product_id: string }>> {
   const PAGE = 1000
-  const inStock: Array<{ id: string; product_id: string }> = []
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await supabase
+  const rows = await fetchAllPagesParallel<any>(
+    supabase
       .from('product_variants')
-      .select('id, product_id, products!inner(status)')
+      .select('id, products!inner(status)', { count: 'exact', head: true })
       .eq('store_id', storeId)
       .eq('is_sold_out', false)
-      .eq('products.status', 'active')
-      .order('id', { ascending: true })
-      .range(from, from + PAGE - 1)
-    if (error) throw new Error(`[findUncoveredInStockVariants] in-stock lookup failed: ${error.message}`)
-    if (!data || data.length === 0) break
-    inStock.push(...(data as any[]).map(v => ({ id: v.id, product_id: v.product_id })))
-    if (data.length < PAGE) break
-  }
-  return inStock
+      .eq('products.status', 'active'),
+    (from, to) =>
+      supabase
+        .from('product_variants')
+        .select('id, product_id, products!inner(status)')
+        .eq('store_id', storeId)
+        .eq('is_sold_out', false)
+        .eq('products.status', 'active')
+        .order('id', { ascending: true })
+        .range(from, to),
+    PAGE,
+    'findUncoveredInStockVariants:in-stock'
+  )
+  return rows.map(v => ({ id: v.id, product_id: v.product_id }))
 }
 
 async function fetchCoveredVariantIds(
@@ -223,21 +228,24 @@ async function fetchCoveredVariantIds(
   supabase: SupabaseClient
 ): Promise<Set<string>> {
   const PAGE = 1000
-  const covered = new Set<string>()
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await supabase
+  const rows = await fetchAllPagesParallel<{ variant_id: string }>(
+    supabase
       .from('generated_creatives')
-      .select('variant_id')
+      .select('id', { count: 'exact', head: true })
       .eq('store_id', storeId)
-      .not('variant_id', 'is', null)
-      .order('id', { ascending: true })
-      .range(from, from + PAGE - 1)
-    if (error) throw new Error(`[findUncoveredInStockVariants] coverage lookup failed: ${error.message}`)
-    if (!data || data.length === 0) break
-    for (const row of data as any[]) covered.add(row.variant_id)
-    if (data.length < PAGE) break
-  }
-  return covered
+      .not('variant_id', 'is', null),
+    (from, to) =>
+      supabase
+        .from('generated_creatives')
+        .select('variant_id')
+        .eq('store_id', storeId)
+        .not('variant_id', 'is', null)
+        .order('id', { ascending: true })
+        .range(from, to),
+    PAGE,
+    'findUncoveredInStockVariants:coverage'
+  )
+  return new Set(rows.map(r => r.variant_id))
 }
 
 export async function findUncoveredInStockVariants(
