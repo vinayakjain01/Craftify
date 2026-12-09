@@ -1,3 +1,4 @@
+import dns from 'node:dns'
 import { Worker, ConnectionOptions } from 'bullmq'
 import { closeRedisConnection, getRedisConnection } from '@/lib/redis'
 import { QUEUE_NAMES, closeCatalogQueues } from '@/lib/queues'
@@ -8,6 +9,13 @@ import type { JobContext } from '@/lib/generation-queue'
 import { syncStoreProducts, claimPendingSyncs } from '@/lib/shopify-sync'
 import { logPerf } from '@/lib/perf'
 import { serializeError } from '@/lib/concurrency'
+
+// On a dual-stack (IPv6-enabled) host, Node's default DNS result order can
+// route outbound Shopify calls over IPv6 — an address Shopify's per-app IP
+// allowlist doesn't recognize, producing a 403 the retry logic can't fix.
+// NODE_OPTIONS=--dns-result-order isn't honored by this runtime, so it must
+// be set here in code to reliably force IPv4 egress on every host.
+dns.setDefaultResultOrder('ipv4first')
 
 const connection = getRedisConnection()
 
