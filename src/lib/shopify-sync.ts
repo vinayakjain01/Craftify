@@ -522,7 +522,14 @@ async function loadExistingProducts(
 ) {
   const existingByShopifyId = new Map<string, ExistingProduct>()
 
-  for (const ids of chunkArray(shopifyIds, 1000)) {
+  // A GET request's .in() filter puts every id in the URL's query string —
+  // at 1000 ids (this store's shopify_id values run 13-14 digits) that URL
+  // crosses undici's internal header-size limit and the request never
+  // leaves the client: a hard UND_ERR_HEADERS_OVERFLOW that supabase-js
+  // collapses into a bare, causeless "TypeError: fetch failed" with no
+  // retry-visible detail. Measured failing around 970 ids (~13.8KB query
+  // string); 400 leaves a solid margin regardless of id digit count.
+  for (const ids of chunkArray(shopifyIds, 400)) {
     const { data, error } = await withRetry(() => measureAsync(
       'supabase.products.existing_lookup',
       () => supabase
@@ -733,13 +740,18 @@ async function loadExistingVariantPrints(
 ): Promise<Map<string, string>> {
   const byProduct = new Map<string, any[]>()
 
-  for (const ids of chunkArray(productIds, 500)) {
+  // product_id here is a Postgres UUID (36 chars) rather than a short
+  // numeric Shopify id, so this chunk size must stay well below the one in
+  // loadExistingProducts above — 500 UUIDs alone is a larger query string
+  // than the 1000-numeric-id case already proven to overflow undici's
+  // header-size limit (see that comment for the measured threshold).
+  for (const ids of chunkArray(productIds, 200)) {
     // Paginated within the chunk: product_variants returns many rows per
-    // product_id, so 500 products can carry well over Supabase's per-request
-    // row cap (default 1,000). An unpaginated read here silently drops some
-    // products from the map entirely, and a missing entry compares as
-    // "changed" below — not incorrect, but it re-enqueues generation for
-    // products that may not have actually changed.
+    // product_id, so even 200 products can carry well over Supabase's
+    // per-request row cap (default 1,000). An unpaginated read here silently
+    // drops some products from the map entirely, and a missing entry
+    // compares as "changed" below — not incorrect, but it re-enqueues
+    // generation for products that may not have actually changed.
     for (let from = 0; ; from += 1000) {
       const { data, error } = await withRetry(() => measureAsync(
         'supabase.product_variants.existing_lookup',
