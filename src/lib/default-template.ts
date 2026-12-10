@@ -87,63 +87,16 @@ export async function seedDefaultTemplateIfNeeded(
 }
 
 /**
- * Give a freshly connected store a catch-all "All products" rule pointing at
- * `templateId`, so Creatives doesn't show every job as "skipped (no matching
- * rule)" before the merchant has configured anything. A no-op if the store
- * already has any rule — this is a starting point, not something that should
- * clobber a merchant's own rule set on re-auth.
- *
- * Priority 9999 is deliberately last: any rule a merchant adds afterwards
- * (the "Add rule" form defaults new rules to priority 0) wins over this
- * fallback without them needing to know it exists.
- */
-export async function seedCatchAllRuleIfNeeded(
-  supabase: SupabaseClient,
-  { userId, storeId, templateId }: { userId: string; storeId: string; templateId: string }
-): Promise<void> {
-  try {
-    const { count, error: countError } = await supabase
-      .from('template_rules')
-      .select('id', { count: 'exact', head: true })
-      .eq('store_id', storeId)
-
-    if (countError) {
-      console.error('[seedCatchAllRuleIfNeeded] count check failed:', countError)
-      return
-    }
-    if (count && count > 0) return
-
-    const { error: insertError } = await supabase.from('template_rules').insert({
-      user_id: userId,
-      store_id: storeId,
-      template_id: templateId,
-      name: 'All products (default)',
-      conditions: [{ field: 'all_products', operator: 'is', value: '' }],
-      condition_mode: 'all',
-      rule_type: 'conditions',
-      rule_operator: 'all',
-      rule_value: '',
-      priority: 9999,
-      is_active: true,
-    })
-
-    if (insertError) {
-      console.error('[seedCatchAllRuleIfNeeded] insert failed:', insertError)
-    }
-  } catch (err) {
-    console.error('[seedCatchAllRuleIfNeeded] unexpected error:', err)
-  }
-}
-
-/**
- * Orchestrates both seeds for a store that just connected (or re-authed).
- * Call this once, right after the store row is saved.
+ * Give a freshly connected store a template to start from. Deliberately does
+ * NOT also seed a catch-all "All products" rule — a merchant who hasn't
+ * configured the Rules Engine yet should see every product as "skipped (no
+ * matching rule)" rather than silently matching everything against whatever
+ * template happened to be seeded. Call this once, right after the store row
+ * is saved.
  */
 export async function seedStoreDefaults(
   supabase: SupabaseClient,
   { userId, storeId }: { userId: string; storeId: string }
 ): Promise<void> {
-  const templateId = await seedDefaultTemplateIfNeeded(supabase, { userId, storeId })
-  if (!templateId) return
-  await seedCatchAllRuleIfNeeded(supabase, { userId, storeId, templateId })
+  await seedDefaultTemplateIfNeeded(supabase, { userId, storeId })
 }
