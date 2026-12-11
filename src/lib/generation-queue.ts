@@ -885,7 +885,7 @@ export async function processGenerationJob(
    * standalone call (tests, manual invocation) still works unchanged.
    */
   context?: JobContext
-): Promise<{ processed: boolean; completed: boolean; failed: boolean }> {
+): Promise<{ processed: boolean; completed: boolean; failed: boolean; storeId: string | null }> {
   console.log(`[processGenerationJob] Claiming job jobId=${jobId}`)
 
   const { data: job, error } = await measureAsync(
@@ -912,7 +912,7 @@ export async function processGenerationJob(
     const { data: check } = await supabase
       .from('generation_jobs').select('status').eq('id', jobId).maybeSingle()
     console.warn(`[processGenerationJob] Job not claimable jobId=${jobId} current_status=${check?.status ?? 'not_found'} — skipping`)
-    return { processed: false, completed: false, failed: false }
+    return { processed: false, completed: false, failed: false, storeId: null }
   }
 
   console.log(`[processGenerationJob] Processing jobId=${jobId} productId=${job.product_id} storeId=${job.store_id}`)
@@ -920,11 +920,11 @@ export async function processGenerationJob(
   try {
     await runJob(job, supabase, context ?? createJobContext())
     console.log(`[processGenerationJob] Completed jobId=${jobId} productId=${job.product_id}`)
-    return { processed: true, completed: true, failed: false }
+    return { processed: true, completed: true, failed: false, storeId: job.store_id }
   } catch (err: any) {
     console.error(`[processGenerationJob] Failed jobId=${jobId} productId=${job.product_id}:`, err.message)
     await failJob(job, err.message, supabase)
-    return { processed: true, completed: false, failed: true }
+    return { processed: true, completed: false, failed: true, storeId: job.store_id }
   }
 }
 

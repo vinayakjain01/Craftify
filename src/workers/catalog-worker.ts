@@ -7,6 +7,7 @@ import {
 } from '@/lib/generation-queue'
 import type { JobContext } from '@/lib/generation-queue'
 import { syncStoreProducts, claimPendingSyncs, queueActiveStoreSyncs } from '@/lib/shopify-sync'
+import { refreshStoreStats } from '@/lib/store-stats'
 import { logPerf } from '@/lib/perf'
 import { serializeError } from '@/lib/concurrency'
 
@@ -163,6 +164,9 @@ const workers = [
       const result = await processGenerationJob(jobId, admin, getSharedGenerationContext())
       const elapsed = Date.now() - started
       console.log(`[worker:generation] BullMQ job done bullId=${job.id} dbJobId=${jobId} completed=${result.completed} failed=${result.failed} ms=${elapsed}`)
+      if (result.completed && result.storeId) {
+        await refreshStoreStats(result.storeId, admin)
+      }
       logPerf('worker.generation.job', elapsed, {
         bullJobId: String(job.id),
         dbJobId: jobId,
