@@ -22,6 +22,7 @@ export interface MongoProductVariant {
   compareAtPrice: number | null
   inventoryQuantity: number
   inventoryPolicy: string
+  inventoryTracked: boolean
   isSoldOut: boolean
   option1: string | null
   option2: string | null
@@ -60,8 +61,16 @@ export interface MongoProductDoc {
   updatedAt: Date
 }
 
-export function computeIsSoldOut(inventoryQuantity: number, inventoryPolicy: string): boolean {
-  return inventoryQuantity <= 0 && inventoryPolicy === 'deny'
+// Mirrors product_variants.is_sold_out (migration 010): draft/archived
+// products are always sold out; an active product's variant is sold out
+// only when its inventory is tracked, at zero, and overselling is blocked.
+export function computeIsSoldOut(
+  inventoryQuantity: number,
+  inventoryPolicy: string,
+  inventoryTracked: boolean,
+  status: string
+): boolean {
+  return status !== 'active' || (inventoryTracked && inventoryQuantity <= 0 && inventoryPolicy === 'deny')
 }
 
 function mapShopifyProduct(sp: ShopifyProduct) {
@@ -79,7 +88,8 @@ function mapShopifyProduct(sp: ShopifyProduct) {
     compareAtPrice: v.compare_at_price ? parseFloat(v.compare_at_price) : null,
     inventoryQuantity: v.inventory_quantity,
     inventoryPolicy: v.inventory_policy,
-    isSoldOut: computeIsSoldOut(v.inventory_quantity, v.inventory_policy),
+    inventoryTracked: v.inventory_tracked,
+    isSoldOut: computeIsSoldOut(v.inventory_quantity, v.inventory_policy, v.inventory_tracked, sp.status),
     option1: v.option1,
     option2: v.option2,
     option3: v.option3,

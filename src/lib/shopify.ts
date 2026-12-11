@@ -65,6 +65,8 @@ export interface ShopifyVariant {
   inventory_quantity: number
   /** 'deny' blocks purchase at zero stock; 'continue' allows overselling. */
   inventory_policy: 'deny' | 'continue'
+  /** Shopify's own "Track quantity" toggle. false means inventory_quantity is meaningless (always 0) and must never be read as "out of stock". */
+  inventory_tracked: boolean
   option1: string | null
   option2: string | null
   option3: string | null
@@ -315,6 +317,7 @@ export function createShopifyClient(shopDomain: string, accessToken: string) {
                 selectedOptions { name value }
                 image { id }
                 inventoryItem {
+                  tracked
                   measurement { weight { unit value } }
                 }
               }
@@ -372,6 +375,10 @@ export function createShopifyClient(shopDomain: string, accessToken: string) {
             inventory_policy: String(v.inventoryPolicy ?? 'DENY').toLowerCase() === 'continue'
               ? 'continue'
               : 'deny',
+            // Default true (not false) when Shopify omits it: an untracked
+            // variant must never be read as "out of stock" just because this
+            // field is missing from an older API response.
+            inventory_tracked: v.inventoryItem?.tracked ?? true,
             option1,
             option2,
             option3,

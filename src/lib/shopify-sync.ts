@@ -650,6 +650,13 @@ function toVariantRows(storeId: string, productId: string, sp: ShopifyProduct) {
     compare_at_price: v.compare_at_price ? parseFloat(v.compare_at_price) : null,
     inventory_quantity: v.inventory_quantity,
     inventory_policy: v.inventory_policy,
+    inventory_tracked: v.inventory_tracked,
+    // Denormalized from the parent product (sp.status): a generated column
+    // can only reference columns on its own row, and is_sold_out (migration
+    // 010) needs to know "draft/archived -> always sold out" alongside the
+    // per-variant inventory fields. Always written from the same
+    // ShopifyProduct as toProductRow's status, so it can't drift.
+    status: sp.status,
     option1: v.option1,
     option2: v.option2,
     option3: v.option3,
@@ -772,6 +779,8 @@ function variantFingerprint(sp: ShopifyProduct | undefined): string {
         v.compare_at_price == null ? null : Number(v.compare_at_price),
         v.inventory_quantity,
         v.inventory_policy,
+        v.inventory_tracked,
+        sp.status,
       ])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
   )
@@ -801,7 +810,7 @@ async function loadExistingVariantPrints(
         'supabase.product_variants.existing_lookup',
         () => supabase
           .from('product_variants')
-          .select('id, product_id, shopify_variant_id, price, compare_at_price, inventory_quantity, inventory_policy')
+          .select('id, product_id, shopify_variant_id, price, compare_at_price, inventory_quantity, inventory_policy, inventory_tracked, status')
           .in('product_id', ids)
           .order('product_id', { ascending: true })
           .order('id', { ascending: true })
@@ -835,6 +844,8 @@ async function loadExistingVariantPrints(
             r.compare_at_price == null ? null : Number(r.compare_at_price),
             r.inventory_quantity,
             r.inventory_policy,
+            r.inventory_tracked,
+            r.status,
           ])
           .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
       )

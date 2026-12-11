@@ -490,11 +490,12 @@ export async function computeGenerationRows(
   const productsWithVariantRows = new Set(allVariants.map(v => v.product_id))
 
   // In-Stock Only: a sold-out variant is never generated and never reaches the
-  // feed (product_variants.is_sold_out is generated from inventory_quantity +
-  // inventory_policy — see migration 002 — so this already accounts for
-  // "continue" inventory policy variants that oversell and are never sold out
-  // even at 0 stock). Filtered before the option-value scope so
-  // filterVariantsByOption never needs to reason about stock itself.
+  // feed (product_variants.is_sold_out is generated from product status +
+  // inventory_tracked + inventory_quantity + inventory_policy — see migration
+  // 010 — so this already accounts for "continue" inventory policy variants
+  // that oversell, and for untracked variants, neither of which are ever sold
+  // out). Filtered before the option-value scope so filterVariantsByOption
+  // never needs to reason about stock itself.
   let variants = allVariants.filter(v => !v.is_sold_out)
 
   // ── Scope: specific option ────────────────────────────────────────────────

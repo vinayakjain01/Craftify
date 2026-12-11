@@ -27,6 +27,7 @@ function fakeProduct(overrides: Partial<ShopifyProduct> = {}): ShopifyProduct {
       compare_at_price: null,
       inventory_quantity: 0,
       inventory_policy: 'continue',
+      inventory_tracked: true,
       option1: 'M',
       option2: null,
       option3: null,
@@ -49,17 +50,26 @@ function fakeProduct(overrides: Partial<ShopifyProduct> = {}): ShopifyProduct {
 }
 
 describe('computeIsSoldOut', () => {
-  it('matches Postgres: quantity <= 0 AND policy = deny', () => {
-    expect(computeIsSoldOut(0, 'deny')).toBe(true)
-    expect(computeIsSoldOut(-1, 'deny')).toBe(true)
+  it('matches Postgres: tracked, quantity <= 0, policy = deny', () => {
+    expect(computeIsSoldOut(0, 'deny', true, 'active')).toBe(true)
+    expect(computeIsSoldOut(-1, 'deny', true, 'active')).toBe(true)
   })
 
   it('is NOT sold out when policy is continue, even at zero stock', () => {
-    expect(computeIsSoldOut(0, 'continue')).toBe(false)
+    expect(computeIsSoldOut(0, 'continue', true, 'active')).toBe(false)
   })
 
   it('is NOT sold out when quantity is positive', () => {
-    expect(computeIsSoldOut(5, 'deny')).toBe(false)
+    expect(computeIsSoldOut(5, 'deny', true, 'active')).toBe(false)
+  })
+
+  it('is NOT sold out when inventory is untracked, regardless of quantity', () => {
+    expect(computeIsSoldOut(0, 'deny', false, 'active')).toBe(false)
+  })
+
+  it('is sold out when the product status is not active, even with stock', () => {
+    expect(computeIsSoldOut(5, 'deny', true, 'draft')).toBe(true)
+    expect(computeIsSoldOut(5, 'deny', true, 'archived')).toBe(true)
   })
 })
 
