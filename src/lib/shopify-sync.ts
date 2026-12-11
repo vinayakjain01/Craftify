@@ -26,6 +26,7 @@ import { decryptToken, encryptToken } from '@/lib/token-encryption'
 import { upsertProducts } from '@/lib/mongodb/products'
 import { isMongoConfigured } from '@/lib/mongodb/client'
 import { hasPendingOrRunningSync } from '@/lib/sync-logs'
+import { refreshStoreStats } from '@/lib/store-stats'
 
 type StoreRow = {
   id: string
@@ -297,6 +298,10 @@ export async function syncStoreProducts({
         completed_at: new Date().toISOString(),
       })
       .eq('id', syncLog?.id)
+
+    // refreshStoreStats swallows its own errors — never lets a stats-refresh
+    // failure fail a sync that otherwise completed successfully.
+    await refreshStoreStats(storeId, supabase)
 
     logPerf('shopify.sync.total', Date.now() - started, {
       storeId,
