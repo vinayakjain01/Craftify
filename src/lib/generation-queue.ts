@@ -53,6 +53,7 @@ import { getProductLayerBundle } from '@/lib/product-layer-engine'
 import { recordCreative } from '@/lib/creatives'
 import { mapWithConcurrency } from '@/lib/concurrency'
 import { fetchAllPagesParallel } from '@/lib/paginate'
+import { refreshStatsForBatch } from '@/lib/store-stats'
 import { logPerf, measureAsync } from '@/lib/perf'
 import { enqueueGenerationJobs, redisQueuesEnabled } from '@/lib/queues'
 import type { CompositorBundle } from '@/types/product-layer'
@@ -858,6 +859,8 @@ export async function processBatch(
       await failJob(job, errMsg, supabase)
     }
   })
+
+  await refreshStatsForBatch(claimed, supabase)
 
   return { claimed: claimed.length, completed, failed }
 }
