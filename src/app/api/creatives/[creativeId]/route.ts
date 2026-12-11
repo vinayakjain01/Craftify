@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { deleteImage } from '@/lib/cloudinary'
+import { refreshStoreStats } from '@/lib/store-stats'
 
 /**
  * DELETE /api/creatives/:id
@@ -31,7 +32,7 @@ export async function DELETE(
 
   const { data: creative } = await supabase
     .from('generated_creatives')
-    .select('cloudinary_id, stores!inner(user_id)')
+    .select('cloudinary_id, store_id, stores!inner(user_id)')
     .eq('id', creativeId)
     .single()
 
@@ -44,5 +45,6 @@ export async function DELETE(
   }
 
   await supabase.from('generated_creatives').delete().eq('id', creativeId)
+  await refreshStoreStats(creative.store_id, supabase)
   return NextResponse.json({ success: true })
 }
