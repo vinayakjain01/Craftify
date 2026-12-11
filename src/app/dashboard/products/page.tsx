@@ -1,9 +1,7 @@
 import Link from 'next/link'
 import { Suspense } from 'react'
-import { SupabaseClient } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 import { getActiveStore } from '@/lib/active-store'
-import { fetchAllPagesParallel } from '@/lib/paginate'
 import { Button } from '@/components/ui/button'
 import { Store, Package } from 'lucide-react'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -21,58 +19,6 @@ const PRODUCT_COLUMNS = `
   product_images(src, is_primary),
   product_variants(id, price, compare_at_price, inventory_quantity, is_sold_out)
 `
-
-/**
- * Every product id (of this store, matching search/tag) with at least one
- * in-stock variant — for the "In Stock" toggle.
- *
- * `product_variants!inner(is_sold_out)` turns the embed into a real SQL JOIN,
- * which is what makes filtering on it restrict the PARENT (product) rows —
- * but that join also means a product with several in-stock variants comes
- * back once per matching variant, not once per product, so this dedupes by
- * id. Paginated with a deterministic order for the same reason every other
- * chunked/paginated Supabase read in this codebase is: an unpaginated `.in()`
- * or embed query is silently capped at the project's per-request row limit
- * (see generation-queue.ts's fetchAllChunked) — with 741 products and
- * several variants each, the join's row count can exceed that easily.
- */
-async function fetchInStockProductIds(
-  storeId: string,
-  search: string | undefined,
-  tag: string | undefined,
-  supabase: SupabaseClient
-): Promise<Array<{ id: string; updated_at: string }>> {
-  const PAGE = 1000
-
-  function filtered(q: any) {
-    q = q.eq('store_id', storeId).eq('product_variants.is_sold_out', false)
-    if (search) q = q.ilike('title', `%${search}%`)
-    if (tag) q = q.contains('tags', [tag])
-    return q
-  }
-
-  const rows = await fetchAllPagesParallel<any>(
-    filtered(
-      supabase
-        .from('products')
-        .select('id, product_variants!inner(is_sold_out)', { count: 'exact', head: true })
-    ),
-    (from, to) =>
-      filtered(
-        supabase.from('products').select('id, updated_at, product_variants!inner(is_sold_out)')
-      )
-        .order('id', { ascending: true })
-        .range(from, to),
-    PAGE,
-    'fetchInStockProductIds'
-  )
-
-  const seen = new Map<string, string>() // id -> updated_at
-  for (const row of rows) seen.set(row.id, row.updated_at)
-
-  return Array.from(seen, ([id, updated_at]) => ({ id, updated_at }))
-    .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime())
-}
 
 export default async function ProductsPage({
   searchParams,
@@ -118,55 +64,38 @@ export default async function ProductsPage({
   const storePromise = supabase
     .from('stores').select('currency').eq('id', activeStoreId).single()
 
-  let totalCount = 0
-  let products: any[] = []
+  // One query shape for both views — "In Stock" differs only by the added
+  // has_in_stock_variant filter (a plain indexed column, see migration 012),
+  // not by a join/dedupe dance the way this used to work.
+  let countQuery = supabase
+    .from('products')
+    .select('id', { count: 'exact', head: true })
+    .eq('store_id', activeStoreId)
+
+  let query = supabase
+    .from('products')
+    .select(PRODUCT_COLUMNS)
+    .eq('store_id', activeStoreId)
+    .eq('product_images.is_primary', true)
+    .order('updated_at', { ascending: false })
+    .range(from, to)
 
   if (stock === 'in_stock') {
-    // Two-step: first resolve every matching product id (in-stock, honouring
-    // search/tag), sorted + paginated in JS, THEN fetch the current page's 10
-    // full rows with their FULL variant/image sets — not just the in-stock
-    // variants — so ProductsTable's own stock/price rollups (which need every
-    // variant to be correct) are unaffected by which toggle is selected.
-    const allInStock = await fetchInStockProductIds(activeStoreId, search, tag, supabase)
-    totalCount = allInStock.length
-    const pageIds = allInStock.slice(from, to + 1).map(r => r.id)
-
-    if (pageIds.length > 0) {
-      const { data } = await supabase
-        .from('products')
-        .select(PRODUCT_COLUMNS)
-        .in('id', pageIds)
-        .eq('product_images.is_primary', true)
-
-      // .in() does not preserve the requested order — reinstate the
-      // updated_at-desc order fetchInStockProductIds already sorted by.
-      const byId = new Map((data ?? []).map((p: any) => [p.id, p]))
-      products = pageIds.map(id => byId.get(id)).filter(Boolean)
-    }
-  } else {
-    let countQuery = supabase
-      .from('products')
-      .select('id', { count: 'exact', head: true })
-      .eq('store_id', activeStoreId)
-
-    if (search) countQuery = countQuery.ilike('title', `%${search}%`)
-    if (tag) countQuery = countQuery.contains('tags', [tag])
-
-    let query = supabase
-      .from('products')
-      .select(PRODUCT_COLUMNS)
-      .eq('store_id', activeStoreId)
-      .eq('product_images.is_primary', true)
-      .order('updated_at', { ascending: false })
-      .range(from, to)
-
-    if (search) query = query.ilike('title', `%${search}%`)
-    if (tag) query = query.contains('tags', [tag])
-
-    const [{ count }, { data }] = await Promise.all([countQuery, query])
-    totalCount = count || 0
-    products = data || []
+    countQuery = countQuery.eq('has_in_stock_variant', true)
+    query = query.eq('has_in_stock_variant', true)
   }
+  if (search) {
+    countQuery = countQuery.ilike('title', `%${search}%`)
+    query = query.ilike('title', `%${search}%`)
+  }
+  if (tag) {
+    countQuery = countQuery.contains('tags', [tag])
+    query = query.contains('tags', [tag])
+  }
+
+  const [{ count }, { data }] = await Promise.all([countQuery, query])
+  const totalCount = count || 0
+  const products = data || []
 
   const { data: store } = await storePromise
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE))
