@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { SupabaseClient } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 import { getUser } from '@/lib/supabase/get-user'
 import { getActiveStore } from '@/lib/active-store'
@@ -17,6 +18,45 @@ interface RecentCreative {
   created_at: string
   products: { title: string } | null
   templates: { name: string } | null
+}
+
+/**
+ * Feed coverage numbers — see the comment at this function's call site for
+ * why this reads a precomputed row instead of scanning the catalog live.
+ */
+async function loadFeedCoverage(storeId: string, supabase: SupabaseClient) {
+  const { data: row } = await supabase
+    .from('store_stats')
+    .select('total_in_stock, covered_count, uncovered_count')
+    .eq('store_id', storeId)
+    .maybeSingle()
+
+  if (row) {
+    return {
+      totalInStock: row.total_in_stock,
+      uncoveredCount: row.uncovered_count,
+      coveredInStock: row.covered_count,
+    }
+  }
+
+  // Fallback: the live computation this replaced, for a store with no
+  // store_stats row yet (never synced since this shipped, or a refresh call
+  // site was missed).
+  const [{ count: totalInStock }, uncoveredInStock] = await Promise.all([
+    supabase
+      .from('product_variants')
+      .select('id, products!inner(status)', { count: 'exact', head: true })
+      .eq('store_id', storeId)
+      .eq('is_sold_out', false)
+      .eq('products.status', 'active'),
+    findUncoveredInStockVariants(storeId, supabase).catch(() => [] as Array<{ id: string; product_id: string }>),
+  ])
+  const uncoveredCount = uncoveredInStock.length
+  return {
+    totalInStock: totalInStock || 0,
+    uncoveredCount,
+    coveredInStock: Math.max(0, (totalInStock || 0) - uncoveredCount),
+  }
 }
 
 /**
@@ -114,22 +154,16 @@ export default async function DashboardPage({
 
   // Feed coverage: how much of what will actually show in the Meta feed (only
   // in-stock variants of active products — see the In-Stock Only feed rule)
-  // already has a generated creative. The "covered" half can't be a plain
-  // count query — PostgREST has no distinct-count-across-a-join filter — so
-  // it reuses the same uncovered-variant lookup the sync's restock check
-  // uses, and derives covered = total - uncovered.
-  const totalInStockQuery = activeStoreId
-    ? supabase
-        .from('product_variants')
-        .select('id, products!inner(status)', { count: 'exact', head: true })
-        .eq('store_id', activeStoreId)
-        .eq('is_sold_out', false)
-        .eq('products.status', 'active')
-    : Promise.resolve({ count: 0 })
-
-  const uncoveredQuery = activeStoreId
-    ? findUncoveredInStockVariants(activeStoreId, supabase).catch(() => [])
-    : Promise.resolve([] as Array<{ id: string; product_id: string }>)
+  // already has a generated creative. Precomputed in store_stats (migration
+  // 011), refreshed at sync/generation/delete time instead of scanned live on
+  // every Dashboard load — see
+  // docs/superpowers/specs/2026-12-11-store-stats-design.md. Falls back to
+  // the old live computation when no row exists yet (store never synced
+  // since this shipped, or a refresh call site was missed): an absent row
+  // must never be read as "0 in stock".
+  const feedCoverageQuery = activeStoreId
+    ? loadFeedCoverage(activeStoreId, supabase)
+    : Promise.resolve({ totalInStock: 0, uncoveredCount: 0, coveredInStock: 0 })
 
   // Rules count (total + active)
   const rulesQuery = activeStoreId
@@ -184,8 +218,7 @@ export default async function DashboardPage({
   const [
     [pc, tc, cc],
     { data: activeStore },
-    totalInStockResult,
-    uncoveredInStock,
+    feedCoverage,
     [rulesTotal, rulesActive],
     assetBreakdownResult,
     { data: queueJobs },
@@ -194,8 +227,7 @@ export default async function DashboardPage({
   ] = await Promise.all([
     countQueries,
     activeStoreQuery,
-    totalInStockQuery,
-    uncoveredQuery,
+    feedCoverageQuery,
     rulesQuery,
     assetBreakdownQuery,
     queueQuery,
@@ -207,9 +239,7 @@ export default async function DashboardPage({
   const templateCount = tc.count  || 0
   const creativeCount = cc.count  || 0
 
-  const totalInStock    = totalInStockResult.count || 0
-  const uncoveredCount  = uncoveredInStock.length
-  const coveredInStock  = Math.max(0, totalInStock - uncoveredCount)
+  const { totalInStock, uncoveredCount, coveredInStock } = feedCoverage
 
   const rulesCount       = rulesTotal?.count  ?? 0
   const activeRulesCount = rulesActive?.count ?? 0
