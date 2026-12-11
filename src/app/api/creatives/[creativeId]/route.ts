@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { deleteImage } from '@/lib/cloudinary'
 import { refreshStoreStats } from '@/lib/store-stats'
+import { getAdminClient } from '@/lib/generation-queue'
 
 /**
  * DELETE /api/creatives/:id
@@ -45,6 +46,9 @@ export async function DELETE(
   }
 
   await supabase.from('generated_creatives').delete().eq('id', creativeId)
-  await refreshStoreStats(creative.store_id, supabase)
+  // The session client is RLS-scoped to `authenticated`, which has no
+  // insert/update policy on store_stats (SELECT only, see migration 011) —
+  // refresh_store_stats's upsert needs the service-role client.
+  await refreshStoreStats(creative.store_id, getAdminClient())
   return NextResponse.json({ success: true })
 }
