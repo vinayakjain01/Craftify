@@ -28,6 +28,7 @@ import { compositeImage } from '@/lib/compositor'
 import { uploadBuffer } from '@/lib/cloudinary'
 import { recordCreative } from '@/lib/creatives'
 import { getProductLayerBundle } from '@/lib/product-layer-engine'
+import { refreshStoreStats } from '@/lib/store-stats'
 import { getUser } from '@/lib/supabase/get-user'
 import { rateLimit, rateLimitHeaders } from '@/lib/rate-limit'
 import { ALL_ASSET_TYPES, buildRenderCanvas, type AssetType } from '@/types/template'
@@ -277,6 +278,8 @@ export async function POST(request: NextRequest) {
       cloudinaryId: cloudPublicId,
       assetType,
     })
+
+    await refreshStoreStats(storeId, adminSupabase)
 
     return NextResponse.json({ generated: 1, url })
   } catch (err: any) {
