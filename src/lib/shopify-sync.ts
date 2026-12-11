@@ -27,6 +27,7 @@ import { upsertProducts } from '@/lib/mongodb/products'
 import { isMongoConfigured } from '@/lib/mongodb/client'
 import { hasPendingOrRunningSync } from '@/lib/sync-logs'
 import { refreshStoreStats } from '@/lib/store-stats'
+import { refreshHasInStockFlags } from '@/lib/product-stock-flag'
 
 type StoreRow = {
   id: string
@@ -453,6 +454,7 @@ async function syncProducts(
   // Variants before images: image rows carry variant_ids, and a variant that
   // does not exist yet would make that association point at nothing.
   await replaceProductVariants(supabase, store.id, productIdByShopifyId, shopifyProducts)
+  await refreshHasInStockFlags(Array.from(productIdByShopifyId.values()), supabase)
   await replaceProductImages(supabase, productIdByShopifyId, shopifyProducts)
 
   // Phase 1 dual-write (see MONGODB_SCHEMA_DESIGN.md) — Postgres above is
