@@ -10,6 +10,11 @@
 -- single-table filter.
 --
 -- Run AFTER 011-store-stats.sql, in: Supabase dashboard → SQL Editor.
+--
+-- MUST run before BOTH: (1) the worker code that writes this column
+-- deploys, and (2) the Products page code that reads it deploys — the page
+-- query silently ignores a missing-column error and just shows an empty "In
+-- Stock" list rather than throwing (see products/page.tsx).
 -- ============================================================================
 
 begin;

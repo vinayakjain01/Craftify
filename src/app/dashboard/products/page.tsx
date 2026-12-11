@@ -60,7 +60,7 @@ export default async function ProductsPage({
     )
   }
 
-  // Runs alongside whichever branch below, rather than blocking on it first.
+  // Runs alongside the products query below, rather than blocking on it first.
   const storePromise = supabase
     .from('stores').select('currency').eq('id', activeStoreId).single()
 
@@ -77,7 +77,12 @@ export default async function ProductsPage({
     .select(PRODUCT_COLUMNS)
     .eq('store_id', activeStoreId)
     .eq('product_images.is_primary', true)
+    // id as a tiebreaker: a bulk sync writes the same updated_at timestamp to
+    // hundreds of rows at once, and ORDER BY updated_at alone is ambiguous
+    // among ties — without this, separate paginated requests can return the
+    // same product on two pages or skip it on both.
     .order('updated_at', { ascending: false })
+    .order('id', { ascending: true })
     .range(from, to)
 
   if (stock === 'in_stock') {

@@ -42,10 +42,12 @@ export async function refreshHasInStockFlags(productIds: string[], supabase: Sup
     const outOfStockIds = productIds.filter(id => !inStockIds.has(id))
 
     for (const chunk of chunkArray(Array.from(inStockIds), CHUNK_SIZE)) {
-      await supabase.from('products').update({ has_in_stock_variant: true }).in('id', chunk)
+      const { error } = await supabase.from('products').update({ has_in_stock_variant: true }).in('id', chunk)
+      if (error) console.error('[product-stock-flag] update failed (true):', error.message)
     }
     for (const chunk of chunkArray(outOfStockIds, CHUNK_SIZE)) {
-      await supabase.from('products').update({ has_in_stock_variant: false }).in('id', chunk)
+      const { error } = await supabase.from('products').update({ has_in_stock_variant: false }).in('id', chunk)
+      if (error) console.error('[product-stock-flag] update failed (false):', error.message)
     }
   } catch (err: any) {
     console.error('[product-stock-flag] refresh failed:', err?.message ?? err)

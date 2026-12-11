@@ -46,4 +46,23 @@ describe('refreshHasInStockFlags', () => {
     const { supabase } = mockSupabaseUpdates()
     await expect(refreshHasInStockFlags(['p1'], supabase)).resolves.toBeUndefined()
   })
+
+  it('logs when an update call returns an error, instead of ignoring it', async () => {
+    ;(fetchAllPagesParallel as jest.Mock).mockResolvedValue([{ product_id: 'p1' }])
+    const supabase = {
+      from: (table: string) => {
+        if (table === 'products') {
+          return { update: () => ({ in: async () => ({ error: { message: 'column does not exist' } }) }) }
+        }
+        return { select: () => ({ in: () => ({ eq: () => ({}) }) }) }
+      },
+    } as any
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    await expect(refreshHasInStockFlags(['p1'], supabase)).resolves.toBeUndefined()
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('update failed'),
+      expect.anything()
+    )
+    errorSpy.mockRestore()
+  })
 })
