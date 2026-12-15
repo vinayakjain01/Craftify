@@ -8,7 +8,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
-import { Wand2, Download, Trash2, RefreshCw, ImageIcon, Loader2, StopCircle } from 'lucide-react'
+import { Wand2, Download, Trash2, RefreshCw, ImageIcon, Loader2, StopCircle, Trash } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 import { DownloadZipButton } from './download-zip-button'
 import { shopifyFetch } from '@/lib/shopify-token'
@@ -83,6 +83,7 @@ export function CreativesClient({ stores, initialCreatives, initialTotalCreative
   const [batchProgress, setBatchProgress] = useState<BatchCounts | null>(null)
   const [page, setPage] = useState(0)
   const [totalCreatives, setTotalCreatives] = useState(initialTotalCreatives)
+  const [deletingAll, setDeletingAll] = useState(false)
   // Skips the mount-time reactive fetch below — initialCreatives already has
   // page 0 of the default ('catalog') asset type for this store as of
   // server-render time. Switching store/page/tab still fetches normally.
@@ -385,6 +386,40 @@ export function CreativesClient({ stores, initialCreatives, initialTotalCreative
     if (!confirm('Delete this creative?')) return
     await shopifyFetch(`/api/creatives/${creativeId}`, { method: 'DELETE' })
     setCreatives(prev => prev.filter(c => c.id !== creativeId))
+  }
+
+  // Deletes every placement (catalog/feed/story/reel) for the active store —
+  // not just whichever tab is currently selected — so the confirmation is
+  // explicit about that, since the visible count above is tab-scoped.
+  async function handleDeleteAll() {
+    if (!selectedStore) return
+    const storeName = stores.find(s => s.id === selectedStore)?.shop_name || 'this store'
+    if (!confirm(
+      `Delete ALL generated creatives for ${storeName} — every placement ` +
+      `(Catalog, Feed, Story, Reel), not just the ${ASSET_TYPE_CONFIG[selectedAssetType].label} tab shown now? ` +
+      `This also removes them from Cloudinary and from the live feed. This cannot be undone.`
+    )) return
+
+    setDeletingAll(true)
+    setGenResult(null)
+    try {
+      const res = await shopifyFetch('/api/creatives/delete-all', {
+        method: 'POST',
+        body: JSON.stringify({ storeId: selectedStore }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        setGenResult(`Delete all failed: ${data.error}`)
+      } else {
+        setGenResult(`Deleted ${data.deleted} creative${data.deleted === 1 ? '' : 's'}.`)
+        setCreatives([])
+        setTotalCreatives(0)
+        setPage(0)
+      }
+    } catch (err: any) {
+      setGenResult(`Delete all failed: ${err.message}`)
+    }
+    setDeletingAll(false)
   }
 
   if (stores.length === 0) {
@@ -708,6 +743,20 @@ export function CreativesClient({ stores, initialCreatives, initialTotalCreative
         <div className="flex items-center gap-2">
           {selectedStore && totalCreatives > 0 && (
             <DownloadZipButton storeId={selectedStore} assetType={selectedAssetType} />
+          )}
+          {selectedStore && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleDeleteAll}
+              disabled={deletingAll}
+              className="border-destructive text-destructive hover:bg-destructive hover:text-destructive-foreground"
+            >
+              {deletingAll
+                ? <><Loader2 className="h-3.5 w-3.5 mr-2 animate-spin" />Deleting…</>
+                : <><Trash className="h-3.5 w-3.5 mr-2" />Delete All</>
+              }
+            </Button>
           )}
           <Button variant="ghost" size="sm" onClick={fetchCreatives}>
             <RefreshCw className="h-3.5 w-3.5 mr-2" />Refresh

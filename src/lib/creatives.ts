@@ -14,9 +14,14 @@
  *
  * RESPONSIBILITIES:
  *   - recordCreative — delete-then-insert one row into generated_creatives.
+ *   - deleteAllCreatives — bulk-delete every generated_creatives row for one
+ *     store, plus their Cloudinary assets. Scoped to generated_creatives only
+ *     (not the legacy generated_images table), matching what the single-
+ *     creative DELETE route and the Creatives page/feed actually read from.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { AssetType } from '@/types/template'
+import { deleteImages } from './cloudinary'
 
 export interface RecordCreativeArgs {
   supabase: SupabaseClient
@@ -123,4 +128,43 @@ export async function recordCreative({
   } catch (err: any) {
     console.warn('[creatives] record skipped:', err?.message)
   }
+}
+
+/**
+ * Permanently delete every generated_creatives row for one store, plus their
+ * Cloudinary assets — the "Delete All" button on the Creatives page.
+ *
+ * Paginated the same way deleteStoreData() reads generated_creatives before
+ * a full store deletion: a large catalog can have thousands of rows, well
+ * past Supabase's per-request cap.
+ */
+export async function deleteAllCreatives(
+  storeId: string,
+  supabase: SupabaseClient
+): Promise<{ deleted: number }> {
+  const PAGE = 1000
+  let deleted = 0
+
+  for (let from = 0; ; from += PAGE) {
+    const { data: creatives, error } = await supabase
+      .from('generated_creatives')
+      .select('cloudinary_id')
+      .eq('store_id', storeId)
+      .range(from, from + PAGE - 1)
+    if (error) throw new Error(error.message)
+    if (!creatives || creatives.length === 0) break
+
+    const ids = creatives.map(c => c.cloudinary_id).filter(Boolean) as string[]
+    if (ids.length > 0) await deleteImages(ids)
+    deleted += creatives.length
+    if (creatives.length < PAGE) break
+  }
+
+  const { error: deleteError } = await supabase
+    .from('generated_creatives')
+    .delete()
+    .eq('store_id', storeId)
+  if (deleteError) throw new Error(deleteError.message)
+
+  return { deleted }
 }
