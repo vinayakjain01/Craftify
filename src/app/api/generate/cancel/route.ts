@@ -21,6 +21,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { getAdminClient } from '@/lib/generation-queue'
 import { getCatalogQueue } from '@/lib/queues'
+import { chunkArray } from '@/lib/concurrency'
 
 /**
  * Cancel all pending/processing jobs for a batch (or the whole store if no
@@ -82,19 +83,26 @@ export async function POST(request: NextRequest) {
   const pendingIds = jobs.filter(j => j.status === 'pending').map(j => j.id)
   const processingIds = jobs.filter(j => j.status === 'processing').map(j => j.id)
 
+  // Chunked: an un-chunked .in() over a large id list fails outright above
+  // ~300-400 UUIDs (same limit documented on computeGenerationRows's own
+  // fetchAllChunked use) — a 1,000+ job batch's pendingIds routinely exceeds
+  // that, which made Stop fail outright on exactly the large batches it most
+  // needs to work on.
+  const CHUNK_SIZE = 200
+
   // Supabase's query builders are PromiseLike, not strict Promise instances
   // (they implement .then() but not .catch()/.finally()), so Promise.all's
   // input type has to be this loose to accept them directly.
   const ops: PromiseLike<{ error: { message: string } | null }>[] = []
 
-  if (pendingIds.length > 0) {
-    ops.push(admin.from('generation_jobs').delete().in('id', pendingIds))
+  for (const chunk of chunkArray(pendingIds, CHUNK_SIZE)) {
+    ops.push(admin.from('generation_jobs').delete().in('id', chunk))
   }
-  if (processingIds.length > 0) {
+  for (const chunk of chunkArray(processingIds, CHUNK_SIZE)) {
     ops.push(
       admin.from('generation_jobs')
         .update({ status: 'cancelled', updated_at: new Date().toISOString() })
-        .in('id', processingIds)
+        .in('id', chunk)
     )
   }
 
