@@ -44,18 +44,31 @@ export async function GET(request: NextRequest) {
   if (!batchId) return NextResponse.json({ error: 'batchId required' }, { status: 400 })
 
   const admin = getAdminClient()
-  const { data: jobs, error } = await admin
-    .from('generation_jobs')
-    .select('id, status')
-    .eq('batch_id', batchId)
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  // One exact head-count per status, not a row fetch — a plain
+  // .select('id, status') here used to hit PostgREST's default per-request
+  // row cap (1,000; the same limit generation-queue.ts's fetchAllChunked
+  // exists to work around) for any batch over that size, silently reporting
+  // `total: 1000` and a skewed status breakdown no matter how large the real
+  // batch was. count:'exact'+head:true returns the true count regardless of
+  // how many rows match, without transferring any row data.
+  const statuses = ['pending', 'processing', 'completed', 'failed', 'cancelled', 'skipped'] as const
+  const results = await Promise.all(
+    statuses.map(status =>
+      admin
+        .from('generation_jobs')
+        .select('id', { count: 'exact', head: true })
+        .eq('batch_id', batchId)
+        .eq('status', status)
+    )
+  )
 
   const counts = { pending: 0, processing: 0, completed: 0, failed: 0, cancelled: 0, skipped: 0, total: 0 }
-  for (const job of jobs || []) {
-    counts.total++
-    const s = job.status as keyof typeof counts
-    if (s in counts) counts[s]++
+  for (let i = 0; i < statuses.length; i++) {
+    const { count, error } = results[i]
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+    counts[statuses[i]] = count ?? 0
+    counts.total += count ?? 0
   }
 
   return NextResponse.json(counts)
