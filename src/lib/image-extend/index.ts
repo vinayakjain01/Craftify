@@ -180,6 +180,15 @@ export interface ExtendResult {
   fromCache: boolean
 }
 
+// In-process de-dup: a batch routinely has dozens of variants (sizes/colors)
+// sharing one first-pose source photo, so they all compute the same cache
+// key. Without this, a dead cache hit sent every one of them off to
+// independently re-upload and overwrite the exact same Cloudinary public_id
+// at once — each holding a different version-stamped URL, most of which a
+// later concurrent overwrite immediately invalidated. Concurrent callers now
+// share one in-flight generation and get the same, actually-live URL back.
+const inFlightExtends = new Map<string, Promise<ExtendResult>>()
+
 /**
  * Get the AI-extended version of a product image at the target canvas size.
  * Checks cache first — only calls Cloudinary AI if the combination is new.
@@ -198,6 +207,27 @@ export async function getExtendedImage(
   supabase: SupabaseClient
 ): Promise<ExtendResult> {
   const cacheKey = getExtendCacheKey(sourceUrl, targetWidth, targetHeight)
+
+  const inFlight = inFlightExtends.get(cacheKey)
+  if (inFlight) return inFlight
+
+  const promise = getExtendedImageUncached(cacheKey, sourceUrl, targetWidth, targetHeight, storeId, supabase)
+  inFlightExtends.set(cacheKey, promise)
+  try {
+    return await promise
+  } finally {
+    inFlightExtends.delete(cacheKey)
+  }
+}
+
+async function getExtendedImageUncached(
+  cacheKey: string,
+  sourceUrl: string,
+  targetWidth: number,
+  targetHeight: number,
+  storeId: string,
+  supabase: SupabaseClient
+): Promise<ExtendResult> {
 
   // 1. Check cache
   const { data: cached } = await supabase
@@ -392,6 +422,11 @@ export interface PositionedExtendResult {
   fromCache: boolean
 }
 
+// Same in-flight de-dup as getExtendedImage, keyed separately since the two
+// cache tables share no key space (positioned keys also hash the render
+// offset) — see getExtendedImage's comment for why this exists.
+const inFlightPositionedExtends = new Map<string, Promise<PositionedExtendResult>>()
+
 /**
  * Extend a product image with AI-generated background so it fills the entire
  * target canvas, with the product placed at the given pixel offset.
@@ -416,6 +451,32 @@ export async function getExtendedImagePositioned(
     Math.round(renderedW), Math.round(renderedH)
   )
 
+  const inFlight = inFlightPositionedExtends.get(cacheKey)
+  if (inFlight) return inFlight
+
+  const promise = getExtendedImagePositionedUncached(
+    cacheKey, sourceUrl, targetWidth, targetHeight, imgX, imgY, renderedW, renderedH, storeId, supabase
+  )
+  inFlightPositionedExtends.set(cacheKey, promise)
+  try {
+    return await promise
+  } finally {
+    inFlightPositionedExtends.delete(cacheKey)
+  }
+}
+
+async function getExtendedImagePositionedUncached(
+  cacheKey: string,
+  sourceUrl: string,
+  targetWidth: number,
+  targetHeight: number,
+  imgX: number,
+  imgY: number,
+  renderedW: number,
+  renderedH: number,
+  storeId: string,
+  supabase: SupabaseClient
+): Promise<PositionedExtendResult> {
   // Check cache
   const { data: cached } = await supabase
     .from('image_extend_cache')
