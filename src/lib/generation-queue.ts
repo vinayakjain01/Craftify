@@ -90,6 +90,13 @@ const IN_QUERY_CHUNK_SIZE = 200
  */
 const RESULT_PAGE_SIZE = 1000
 
+/**
+ * How many chunk/page fetches run in parallel across collectFilteredProductIds
+ * and fetchAllChunked. Bounded (not unlimited) so a very large catalog can't
+ * open hundreds of simultaneous Supabase connections at once.
+ */
+const PAGE_FETCH_CONCURRENCY = 6
+
 function chunk<T>(items: T[], size: number): T[][] {
   const out: T[][] = []
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))
@@ -119,8 +126,16 @@ async function fetchAllChunked<T>(
   // /api/generate/cancel/route.ts's `ops` array.
   fetchPage: (idChunk: string[], from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>
 ): Promise<T[]> {
-  const results: T[] = []
-  for (const idChunk of chunk(ids, IN_QUERY_CHUNK_SIZE)) {
+  const chunks = chunk(ids, IN_QUERY_CHUNK_SIZE)
+
+  // Chunks run concurrently (bounded); a chunk's own pages still fetch
+  // sequentially since each page's offset depends only on the running count
+  // for that chunk, not on another chunk's result. A 6,000+ product catalog
+  // used to mean dozens of these chunk fetches running one at a time —
+  // most of why the fan-out behind both the "Will generate…" estimate and
+  // the real enqueue felt slow to even start.
+  const perChunk = await mapWithConcurrency(chunks, PAGE_FETCH_CONCURRENCY, async idChunk => {
+    const results: T[] = []
     for (let from = 0; ; from += RESULT_PAGE_SIZE) {
       const { data, error } = await fetchPage(idChunk, from, from + RESULT_PAGE_SIZE - 1)
       if (error) throw new Error(`[${label}] chunked query failed: ${error.message}`)
@@ -128,8 +143,10 @@ async function fetchAllChunked<T>(
       results.push(...page)
       if (page.length < RESULT_PAGE_SIZE) break
     }
-  }
-  return results
+    return results
+  })
+
+  return perChunk.flat()
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -155,33 +172,44 @@ export async function collectFilteredProductIds(
   filter: ProductFilter | null | undefined,
   supabase: SupabaseClient
 ): Promise<string[]> {
-  const productIds: string[] = []
   const PAGE = 1000
-  let from = 0
 
-  while (true) {
+  function buildQuery(select: string, opts?: { count: 'exact'; head: true }) {
     let q = supabase
       .from('products')
-      .select('id')
+      .select(select, opts)
       .eq('store_id', storeId)
       .eq('status', 'active')
-      .range(from, from + PAGE - 1)
 
     if (filter?.type === 'tag'          && filter.value) q = q.contains('tags', [filter.value])
     else if (filter?.type === 'vendor'       && filter.value) q = q.eq('vendor', filter.value)
     else if (filter?.type === 'product_type' && filter.value) q = q.eq('product_type', filter.value)
 
-    // .range() pagination needs a deterministic order — without one, Postgres
-    // is free to return rows in a different order on each page's request.
-    const { data: products, error } = await q.order('id', { ascending: true })
-    if (error) throw new Error(error.message)
-    if (!products || products.length === 0) break
-    productIds.push(...products.map((p: any) => p.id))
-    if (products.length < PAGE) break
-    from += PAGE
+    return q
   }
 
-  return productIds
+  // Count first so every page can be fetched concurrently instead of one
+  // sequential round trip per 1,000 products — on a 6,000+ product catalog,
+  // the old sequential loop alone cost several seconds before the real
+  // (slower) variant/image/rule queries in computeGenerationRows even start,
+  // which is most of why both the "Will generate…" estimate and the real
+  // enqueue felt slow to begin.
+  const { count, error: countError } = await buildQuery('id', { count: 'exact', head: true })
+  if (countError) throw new Error(countError.message)
+  if (!count) return []
+
+  const pageStarts: number[] = []
+  for (let from = 0; from < count; from += PAGE) pageStarts.push(from)
+
+  const pages = await mapWithConcurrency(pageStarts, PAGE_FETCH_CONCURRENCY, async from => {
+    // .range() pagination needs a deterministic order — without one, Postgres
+    // is free to return rows in a different order on each page's request.
+    const { data, error } = await buildQuery('id').order('id', { ascending: true }).range(from, from + PAGE - 1)
+    if (error) throw new Error(error.message)
+    return (data || []).map((p: any) => p.id as string)
+  })
+
+  return pages.flat()
 }
 
 /**
