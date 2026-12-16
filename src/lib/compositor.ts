@@ -1039,8 +1039,30 @@ async function drawLayer(
           }
         }
 
+        let img: Awaited<ReturnType<typeof loadImageSafe>> | null = null
+        let usedFallbackOriginal = false
         try {
-          const img = await loadImageSafe(resolvedSrc)
+          img = await loadImageSafe(resolvedSrc)
+        } catch (err: any) {
+          console.error('[compositor] image load failed:', resolvedSrc, err?.message)
+          // resolvedSrc may be a stale AI-extend/positioning result (the cache
+          // row says it exists but the Cloudinary asset behind it is gone —
+          // e.g. deleted, expired, or orphaned by an account change). Rather
+          // than leave the product photo blank, fall back to the plain
+          // original image the same way the product_zoom branch above already
+          // does — a slightly less polished render beats no product photo at all.
+          if (resolvedSrc !== imgSrc) {
+            try {
+              img = await loadImageSafe(imgSrc)
+              usedFallbackOriginal = true
+              console.warn('[compositor] fell back to the original image after the AI-extended version failed to load')
+            } catch (fallbackErr: any) {
+              console.error('[compositor] original image also failed to load:', imgSrc, fallbackErr?.message)
+            }
+          }
+        }
+
+        if (img) {
           ctx.save()
           if (positioningPlacement) {
             roundRect(ctx, x, y, w, h, radius)
@@ -1056,17 +1078,21 @@ async function drawLayer(
               roundRect(ctx, x, y, w, h, radius)
               ctx.clip()
             }
-            const drawFit = fit === 'ai_extend' ? 'cover' : fit as 'cover' | 'contain' | 'fill'
+            // The extend result is pre-rendered to exactly fill the canvas, so
+            // 'cover' is safe for it. Falling back to the plain original forfeits
+            // that full-bleed fit — 'contain' never crops the product out of
+            // frame, which matters more for a degraded fallback than matching
+            // the originally intended fit.
+            const drawFit = fit === 'ai_extend'
+              ? (usedFallbackOriginal ? 'contain' : 'cover')
+              : fit as 'cover' | 'contain' | 'fill'
             drawFittedImage(ctx, img, x, y, w, h, drawFit)
           }
           ctx.restore()
-        } catch (err: any) {
-          console.error('[compositor] image load failed:', resolvedSrc, err?.message)
-          if (layer.type === 'image') {
-            ctx.fillStyle = '#dddddd'
-            roundRect(ctx, x, y, w, h, radius)
-            ctx.fill()
-          }
+        } else if (layer.type === 'image') {
+          ctx.fillStyle = '#dddddd'
+          roundRect(ctx, x, y, w, h, radius)
+          ctx.fill()
         }
       }
       break
