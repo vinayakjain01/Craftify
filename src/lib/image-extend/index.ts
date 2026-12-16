@@ -150,6 +150,28 @@ async function waitForCloudinaryAsset(url: string): Promise<boolean> {
   return false
 }
 
+/**
+ * Is a previously-cached extend result still actually servable?
+ *
+ * A cache HIT used to be trusted unconditionally — but the asset behind a
+ * cached URL can go away after it was cached (confirmed cause: the
+ * Cloudinary account was billing-restricted for a period, during which
+ * every result generated or purged under that restriction became a
+ * permanently dead URL, yet the cache row survived and kept being served as
+ * a "hit" forever). Only a confirmed 404 counts as dead — a 423 (still
+ * processing) or a network hiccup is inconclusive, not evidence the asset is
+ * gone, so those are treated as "trust the cache" to avoid wastefully
+ * re-triggering an expensive AI regeneration for a merely transient state.
+ */
+async function isCachedAssetDead(url: string): Promise<boolean> {
+  try {
+    const res = await fetch(url, { method: 'HEAD' })
+    return res.status === 404
+  } catch {
+    return false
+  }
+}
+
 // ─── Main extend function ─────────────────────────────────────────────────────
 
 export interface ExtendResult {
@@ -185,11 +207,15 @@ export async function getExtendedImage(
     .maybeSingle()
 
   if (cached) {
-    console.log(`[image-extend] Cache HIT ${targetWidth}x${targetHeight} for ${sourceUrl.slice(0, 60)}`)
-    return {
-      extendedUrl: cached.extended_url,
-      cloudinaryId: cached.cloudinary_id,
-      fromCache: true,
+    if (await isCachedAssetDead(cached.extended_url)) {
+      console.warn(`[image-extend] Cache HIT but asset is dead (404) — regenerating: ${cached.extended_url}`)
+    } else {
+      console.log(`[image-extend] Cache HIT ${targetWidth}x${targetHeight} for ${sourceUrl.slice(0, 60)}`)
+      return {
+        extendedUrl: cached.extended_url,
+        cloudinaryId: cached.cloudinary_id,
+        fromCache: true,
+      }
     }
   }
 
@@ -398,8 +424,12 @@ export async function getExtendedImagePositioned(
     .maybeSingle()
 
   if (cached) {
-    console.log(`[image-extend/positioned] Cache HIT ${targetWidth}x${targetHeight} offset=(${Math.round(imgX)},${Math.round(imgY)})`)
-    return { extendedUrl: cached.extended_url, cloudinaryId: cached.cloudinary_id, fromCache: true }
+    if (await isCachedAssetDead(cached.extended_url)) {
+      console.warn(`[image-extend/positioned] Cache HIT but asset is dead (404) — regenerating: ${cached.extended_url}`)
+    } else {
+      console.log(`[image-extend/positioned] Cache HIT ${targetWidth}x${targetHeight} offset=(${Math.round(imgX)},${Math.round(imgY)})`)
+      return { extendedUrl: cached.extended_url, cloudinaryId: cached.cloudinary_id, fromCache: true }
+    }
   }
 
   console.log(`[image-extend/positioned] Cache MISS — ${targetWidth}x${targetHeight} offset=(${Math.round(imgX)},${Math.round(imgY)}) for ${sourceUrl.slice(0, 60)}`)
