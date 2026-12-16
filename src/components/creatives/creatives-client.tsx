@@ -375,13 +375,31 @@ export function CreativesClient({ stores, initialCreatives, initialTotalCreative
         method: 'POST',
         body: JSON.stringify({ storeId: selectedStore, batchId: currentBatchId.current || undefined }),
       })
-      const data = await res.json()
-      // /api/generate/cancel now deletes pending rows outright rather than
-      // soft-cancelling them, so the response reports both counts separately.
-      const total = (data.deleted ?? 0) + (data.cancelled ?? 0)
-      setGenResult(res.ok
-        ? `Stopped. ${total} jobs removed (${data.deleted ?? 0} deleted, ${data.cancelled ?? 0} in progress cancelled).`
-        : `Stop failed: ${data.error}`)
+      // The route always returns JSON (confirmed: even an unauthenticated
+      // probe gets back `{"error":"Unauthorized"}`, never a bare status
+      // string) — a response that doesn't parse as JSON, or whose error
+      // doesn't match anything the route itself emits, came from something
+      // in front of it (the platform's own edge, a proxy, a rate limiter),
+      // not from this code. Surfacing the raw status lets that be told apart
+      // from an actual route-level failure next time, instead of a dead end.
+      let data: any = null
+      let parseError: string | null = null
+      try {
+        data = await res.json()
+      } catch (e: any) {
+        parseError = e.message
+      }
+
+      if (parseError) {
+        setGenResult(`Stop failed: HTTP ${res.status} ${res.statusText} (non-JSON response — likely blocked before reaching the app)`)
+      } else if (res.ok) {
+        // /api/generate/cancel now deletes pending rows outright rather than
+        // soft-cancelling them, so the response reports both counts separately.
+        const total = (data.deleted ?? 0) + (data.cancelled ?? 0)
+        setGenResult(`Stopped. ${total} jobs removed (${data.deleted ?? 0} deleted, ${data.cancelled ?? 0} in progress cancelled).`)
+      } else {
+        setGenResult(`Stop failed (HTTP ${res.status}): ${data?.error ?? res.statusText}`)
+      }
     } catch (err: any) {
       setGenResult(`Stop error: ${err.message}`)
     }
