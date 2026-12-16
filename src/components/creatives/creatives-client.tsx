@@ -359,13 +359,21 @@ export function CreativesClient({ stores, initialCreatives, initialTotalCreative
   }
 
   async function handleStop() {
-    if (!currentBatchId.current || !selectedStore) return
+    // Deliberately does NOT require currentBatchId.current to be set — it's an
+    // in-memory ref that doesn't survive anything that resets this component's
+    // state while a batch is still running server-side. Requiring it meant a
+    // click could silently do nothing: no network call, no error, no feedback,
+    // just a Stop button that looked like it worked but didn't. The cancel
+    // route already supports "no batchId" (cancels everything pending/
+    // processing for the store), so that's the fallback here instead of a
+    // silent no-op.
+    if (!selectedStore) return
     setStopping(true)
     pollingActive.current = false
     try {
       const res = await shopifyFetch('/api/generate/cancel', {
         method: 'POST',
-        body: JSON.stringify({ storeId: selectedStore, batchId: currentBatchId.current }),
+        body: JSON.stringify({ storeId: selectedStore, batchId: currentBatchId.current || undefined }),
       })
       const data = await res.json()
       // /api/generate/cancel now deletes pending rows outright rather than
