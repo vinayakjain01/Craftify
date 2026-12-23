@@ -272,7 +272,7 @@ export function TemplateBuilderClient({ template, categories, previewProducts = 
       <div className="flex flex-1 overflow-hidden">
         {/* Left panel */}
         <div className="w-56 border-r flex flex-col bg-card overflow-hidden flex-shrink-0">
-          <ProductPreviewSelector products={previewProducts} />
+          <ProductPreviewSelector products={previewProducts} storeId={storeId} />
           <ToolBar />
           <LayerPanel />
         </div>

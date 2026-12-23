@@ -1,11 +1,12 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useBuilderStore, PreviewProduct } from '@/stores/builder-store'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Eye, EyeOff, Search } from 'lucide-react'
 import { shopifyThumbnailUrl } from '@/lib/shopify-image'
+import { shopifyFetch } from '@/lib/shopify-token'
 
 interface Product {
   id: string
@@ -19,14 +20,40 @@ interface Product {
 
 interface Props {
   products: Product[]
+  storeId?: string | null
 }
 
-export function ProductPreviewSelector({ products }: Props) {
+export function ProductPreviewSelector({ products, storeId }: Props) {
   const { previewProduct, setPreviewProduct } = useBuilderStore()
   const [search, setSearch] = useState('')
   const [open, setOpen] = useState(false)
+  const [searchResults, setSearchResults] = useState<Product[] | null>(null)
+  const [searching, setSearching] = useState(false)
 
-  const filtered = products.filter(p =>
+  // The `products` prop is only the 100 most-recently-updated in-stock
+  // products (see the edit page's server-side fetch) — fine as a default,
+  // but a catalog bigger than that, or one where those 100 happen to skew
+  // toward a different category, could make a real in-stock product
+  // unreachable by typing its name. Past 2 characters, search the store's
+  // ENTIRE in-stock catalog instead of just filtering this preloaded page.
+  useEffect(() => {
+    if (!storeId || search.trim().length < 2) {
+      setSearchResults(null)
+      return
+    }
+    let cancelled = false
+    setSearching(true)
+    const timer = setTimeout(() => {
+      shopifyFetch(`/api/products/preview-search?storeId=${storeId}&q=${encodeURIComponent(search.trim())}`)
+        .then(res => res.json())
+        .then(data => { if (!cancelled) setSearchResults(Array.isArray(data.products) ? data.products : []) })
+        .catch(() => { if (!cancelled) setSearchResults([]) })
+        .finally(() => { if (!cancelled) setSearching(false) })
+    }, 300)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [search, storeId])
+
+  const filtered = searchResults ?? products.filter(p =>
     p.title.toLowerCase().includes(search.toLowerCase())
   )
 
@@ -86,10 +113,13 @@ export function ProductPreviewSelector({ products }: Props) {
             </div>
           </div>
           <div className="overflow-y-auto flex-1">
-            {filtered.length === 0 && (
+            {searching && (
+              <p className="text-xs text-muted-foreground text-center py-4">Searching…</p>
+            )}
+            {!searching && filtered.length === 0 && (
               <p className="text-xs text-muted-foreground text-center py-4">No products found</p>
             )}
-            {filtered.slice(0, 50).map(p => {
+            {!searching && filtered.slice(0, 50).map(p => {
               const img = p.product_images?.find(i => i.is_primary) || p.product_images?.[0]
               return (
                 <button

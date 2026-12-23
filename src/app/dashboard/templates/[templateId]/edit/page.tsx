@@ -47,6 +47,11 @@ export default async function EditTemplatePage({
       // creatives are being built. Archived is the one status excluded,
       // since those products are retired, not pending publish.
       .neq('status', 'archived')
+      // In-stock only — previewing an overlay against a sold-out product
+      // isn't useful, and it was crowding out in-stock products from this
+      // capped initial list. A merchant can still reach any in-stock
+      // product beyond this page via search (see preview-search/route.ts).
+      .eq('has_in_stock_variant', true)
       .order('updated_at', { ascending: false })
       .limit(100)
 
