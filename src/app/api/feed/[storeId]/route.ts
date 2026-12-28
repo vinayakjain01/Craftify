@@ -95,7 +95,6 @@ type FeedRow = Record<(typeof COLUMNS)[number], string>
 function buildRow(
   variant: any,
   product: any,
-  storeId: string,
   currency: string,
   domain: string
 ): FeedRow | null {
@@ -149,7 +148,17 @@ function buildRow(
     : product.title
 
   return {
-    id: `${storeId}_${product.shopify_id}_${variant.shopify_variant_id}`,
+    // Must be the bare Shopify variant ID, matching exactly what Shopify's
+    // own native Facebook & Instagram sales-channel sync uses as its item
+    // id — confirmed directly against a live catalog's "Configure sources"
+    // preview (every Content ID shown was an exact match for a
+    // shopify_variant_id in our own database). A store that blends this
+    // feed into the SAME Meta catalog as that native sync (to swap in
+    // Craftify's designed image while keeping price/stock from Shopify)
+    // needs matching IDs for Meta to recognize the two sources describe
+    // the same product — the previous store/product-prefixed id never
+    // matched, so that kind of merge silently did nothing.
+    id: variant.shopify_variant_id,
     title,
     // Meta requires a non-empty description; the title is a safe stand-in.
     description: stripHtml(product.description) || title,
@@ -246,7 +255,7 @@ export async function GET(
           if (!variants || variants.length === 0) break
 
           for (const v of variants as any[]) {
-            const row = buildRow(v, v.products, storeId, currency, domain)
+            const row = buildRow(v, v.products, currency, domain)
             if (!row) continue
 
             if (format === 'csv') {
